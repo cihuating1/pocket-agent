@@ -1,0 +1,12 @@
+# Local secrets & runtime state
+config.local.json
+.env
+.env.*
+data/
+uploads/
+*.bak
+*.bak-*
+__pycache__/
+*.pyc
+.DS_Store
+node_modules/

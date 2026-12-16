@@ -1,0 +1,25 @@
+{
+  "name": "agy-workbench",
+  "version": "1.0.0",
+  "description": "Zero-dependency, mobile-first web workbench for Antigravity CLI with live Chrome CDP browser control, artifact/file preview, message queue, and Cmd+K command palette.",
+  "type": "module",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs",
+    "check": "node --check server.mjs && node --check adapters/agy.mjs"
+  },
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "license": "MIT",
+  "keywords": [
+    "antigravity",
+    "ai-agent",
+    "web-ui",
+    "self-hosted",
+    "chrome-cdp",
+    "zero-dependency",
+    "mobile-first"
+  ],
+  "dependencies": {}
+}

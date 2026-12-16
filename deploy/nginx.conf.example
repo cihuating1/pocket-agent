@@ -1,0 +1,21 @@
+# Example Nginx reverse proxy snippet for Antigravity Web Workbench
+# Place behind HTTPS + Cloudflare Access, Authelia, Tailscale, or built-in Token Login.
+
+location = /workbench {
+    return 301 /workbench/;
+}
+
+location /workbench/ {
+    client_max_body_size 85m;
+    proxy_pass http://127.0.0.1:3296/;
+    proxy_http_version 1.1;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+    # Uncomment ONLY if protected by trusted zero-trust auth (e.g., Cloudflare Access / mTLS):
+    # proxy_set_header x-agy-mtls verified;
+    proxy_set_header Connection "";
+    proxy_buffering off;
+    proxy_cache off;
+    chunked_transfer_encoding on;
+    proxy_read_timeout 3600s;
+}
