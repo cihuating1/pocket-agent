@@ -2,12 +2,13 @@
 
 # PocketAgent
 
-**Put Claude Code, OpenAI Codex, Antigravity & Gemini CLIs in your pocket — a zero-dependency, ~30MB RAM, mobile-first cloud workbench with on-demand WebRTC/H.264 live browser takeover.**
+**Put Claude Code, OpenAI Codex, Antigravity, Gemini & any ACP (Agent Client Protocol) agent in your pocket — a zero-dependency, ~30MB RAM, mobile-first cloud workbench with on-demand WebRTC/H.264 live browser takeover.**
 
 [![CI](https://github.com/cihuating1/pocket-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/cihuating1/pocket-agent/actions/workflows/ci.yml)
 [![Node.js >= 22](https://img.shields.io/badge/Node.js-%3E%3D22-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Dependencies: 0](https://img.shields.io/badge/Dependencies-0-0ea5e9)](./package.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b.svg)](./LICENSE)
+[![ACP Ready](https://img.shields.io/badge/Protocol-Universal%20ACP%20%2B%204%20CLIs-8b5cf6)](#-multi-cli--universal-acp-adapters)
 [![i18n: EN / 中文](https://img.shields.io/badge/i18n-English%20%7C%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-6366f1)](#-features)
 
 **English** | [简体中文](./README.zh-CN.md)
@@ -82,16 +83,22 @@ flowchart LR
 
 ---
 
-## 🔌 Multi-CLI Adapters
+## 🔌 Multi-CLI & Universal ACP Adapters
 
-Switch engines via `AGY_ADAPTER` or `"adapter"` in `config.local.json`:
+Switch engines per session directly in the UI composer or `⌘K` palette (or via `AGY_ADAPTER` / `config.local.json`):
 
-| `adapter` | CLI Tool | Default Binary | Capabilities |
+| `adapter` | CLI / Protocol | Default Binary | Capabilities |
 | :--- | :--- | :--- | :--- |
 | `agy` *(default)* | **Google Antigravity CLI** | `agy` | Session resume, reasoning steps, plan checklists, tool stream, live model sync |
 | `claude` | **Anthropic Claude Code** | `claude` | `stream-json` partial deltas, `--resume`, `TodoWrite` plan mapping, tool execution cards |
 | `codex` | **OpenAI Codex CLI** | `codex` | `codex exec --json` / `exec resume`, `command_execution`, `file_change`, `todo_list` |
 | `gemini` | **Google Gemini CLI** | `gemini` | `stream-json` live output, `--resume`, tool calls & token stats |
+| `acp` | **Universal ACP (Agent Client Protocol)** | `opencode` (`acp`) | Full JSON-RPC 2.0 stdio handshake (`initialize`, `session/new\|load`, `session/prompt`, `session/update`, `session/request_permission`) — works with **OpenCode, Goose, Zed/JetBrains ACP bridges & any custom ACP agent** |
+
+> **Configure any ACP agent** in `config.local.json` (or `AGY_ACP_COMMAND` / `AGY_ACP_ARGS`):
+> ```json
+> { "adapter": "acp", "acpCommand": "opencode", "acpArgs": ["acp"], "acpAutoApprove": true }
+> ```
 
 > **Add any new CLI in <100 lines**: drop a module in [`adapters/`](./adapters/), implement `buildArgs` + `parseEvent`, and register it in [`adapters/index.mjs`](./adapters/index.mjs).
 

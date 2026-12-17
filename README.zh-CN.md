@@ -70,6 +70,7 @@
 | `claude` | **Anthropic Claude Code** | `claude` | `stream-json` 增量流、`--resume` 续聊、`TodoWrite` 计划映射、工具卡片 |
 | `codex` | **OpenAI Codex CLI** | `codex` | `codex exec --json` / `exec resume`、`command_execution` / `file_change` / `todo_list` |
 | `gemini` | **Google Gemini CLI** | `gemini` | `stream-json` 实时输出、`--resume`、工具调用与用量统计 |
+| `acp` | **通用 ACP 协议适配器** | `opencode` (`acp`) | 完整 JSON-RPC 2.0 stdio 握手（`initialize`、`session/new\|load`、`session/prompt`、`session/update`、权限自动响应）— 兼容 **OpenCode、Goose 及任意支持 ACP 的 Agent** |
 
 ---
 

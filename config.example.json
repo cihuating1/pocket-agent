@@ -13,6 +13,9 @@
   "go2rtcUrl": "",
   "iceServers": [],
   "adapterBins": {},
+  "acpCommand": "opencode",
+  "acpArgs": ["acp"],
+  "acpAutoApprove": true,
   "defaultModel": "gemini-4-carbon-medium",
   "systemPromptPrefix": [
     "You are replying in PocketAgent Web Workbench (Markdown, tables, code blocks, and live workbench panels are supported). Keep responses clear, accurate, and concise."

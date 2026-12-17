@@ -2,12 +2,14 @@ import { agyAdapter } from './agy.mjs';
 import { claudeAdapter } from './claude.mjs';
 import { codexAdapter } from './codex.mjs';
 import { geminiAdapter } from './gemini.mjs';
+import { acpAdapter } from './acp.mjs';
 
 export const ADAPTERS = {
   agy: agyAdapter,
   claude: claudeAdapter,
   codex: codexAdapter,
   gemini: geminiAdapter,
+  acp: acpAdapter,
 };
 
 export function getAdapter(id) {
@@ -18,7 +20,8 @@ export function getAdapter(id) {
 export function listAdapters() {
   return Object.values(ADAPTERS).map((a) => ({
     id: a.id,
-    label: a.label,
+    name: a.name,
+    transport: a.transport || 'cli-stream',
     defaultBin: a.defaultBin,
     defaultModel: a.defaultModel,
   }));

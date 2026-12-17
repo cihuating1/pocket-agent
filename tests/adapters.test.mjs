@@ -1,10 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { PassThrough } from 'node:stream';
 import { getAdapter, listAdapters } from '../adapters/index.mjs';
 
-test('registry exposes all 4 CLI adapters', () => {
+test('registry exposes all 5 CLI & protocol adapters (including universal ACP)', () => {
   const ids = listAdapters().map((a) => a.id).sort();
-  assert.deepEqual(ids, ['agy', 'claude', 'codex', 'gemini']);
+  assert.deepEqual(ids, ['acp', 'agy', 'claude', 'codex', 'gemini']);
 });
 
 test('agy adapter builds args and parses step_update events', () => {
@@ -76,4 +77,99 @@ test('gemini adapter builds args and parses message/tool/result events', () => {
   const evs = gemini.parseEvent({ session_id: 'g_7', type: 'message', role: 'assistant', content: 'done!' });
   assert.ok(evs.some((e) => e.type === 'session_id' && e.id === 'g_7'));
   assert.ok(evs.some((e) => e.type === 'text_delta' && e.delta === 'done!'));
+});
+
+test('universal ACP adapter parses session/update events and drives JSON-RPC 2.0 stdio handshake', () => {
+  const acp = getAdapter('acp');
+  assert.equal(acp.transport, 'acp-stdio');
+
+  const msgEvs = acp.parseEvent({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'acp_1',
+      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Hello from ACP!' } },
+    },
+  });
+  assert.ok(msgEvs.some((e) => e.type === 'text_delta' && e.delta === 'Hello from ACP!'));
+
+  const planEvs = acp.parseEvent({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'acp_1',
+      update: { sessionUpdate: 'plan', entries: [{ content: 'Audit code', status: 'completed' }] },
+    },
+  });
+  assert.ok(planEvs.some((e) => e.type === 'plan' && e.steps[0].title === 'Audit code' && e.steps[0].status === 'done'));
+
+  const toolEvs = acp.parseEvent({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: {
+      sessionId: 'acp_1',
+      update: {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'tc_9',
+        title: 'Run tests',
+        status: 'completed',
+        locations: [{ path: '/tmp/app.mjs' }],
+        rawOutput: 'all passed',
+      },
+    },
+  });
+  assert.ok(toolEvs.some((e) => e.type === 'tool' && e.state === 'DONE' && e.filePath === '/tmp/app.mjs' && e.output === 'all passed'));
+
+  // Full JSON-RPC 2.0 handshake simulation (initialize -> session/new -> request_permission -> session/prompt -> end_turn)
+  const sentToAgent = [];
+  const fakeStdin = new PassThrough();
+  fakeStdin.on('data', (chunk) => {
+    for (const line of chunk.toString('utf8').split('\n').filter(Boolean)) {
+      sentToAgent.push(JSON.parse(line));
+    }
+  });
+  const emitted = [];
+  let doneCalled = false;
+  const driver = acp.createSessionDriver({
+    child: { stdin: fakeStdin },
+    prompt: 'Hello ACP agent',
+    config: { workdir: '/tmp', acpAutoApprove: true },
+    conversationId: '',
+    onEvent: (ev) => emitted.push(ev),
+    onDone: () => { doneCalled = true; },
+  });
+
+  // 1. Driver should immediately send initialize
+  assert.equal(sentToAgent[0].method, 'initialize');
+  driver.handleMessage({ jsonrpc: '2.0', id: sentToAgent[0].id, result: { protocolVersion: 1, agentCapabilities: { loadSession: true } } });
+
+  // 2. Driver should send session/new
+  assert.equal(sentToAgent[1].method, 'session/new');
+  driver.handleMessage({ jsonrpc: '2.0', id: sentToAgent[1].id, result: { sessionId: 'sess_acp_42' } });
+
+  // 3. Driver should emit session_id and send session/prompt
+  assert.ok(emitted.some((e) => e.type === 'session_id' && e.id === 'sess_acp_42'));
+  assert.equal(sentToAgent[2].method, 'session/prompt');
+
+  // 4. Agent requests permission -> driver auto-approves allow_once
+  driver.handleMessage({
+    jsonrpc: '2.0',
+    id: 99,
+    method: 'session/request_permission',
+    params: { options: [{ optionId: 'opt_allow', kind: 'allow_once' }, { optionId: 'opt_deny', kind: 'reject_once' }] },
+  });
+  assert.equal(sentToAgent[3].id, 99);
+  assert.equal(sentToAgent[3].result.outcome.optionId, 'opt_allow');
+
+  // 5. Agent streams chunk then completes turn
+  driver.handleMessage({
+    jsonrpc: '2.0',
+    method: 'session/update',
+    params: { sessionId: 'sess_acp_42', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done!' } } },
+  });
+  driver.handleMessage({ jsonrpc: '2.0', id: sentToAgent[2].id, result: { stopReason: 'end_turn' } });
+
+  assert.ok(emitted.some((e) => e.type === 'text_delta' && e.delta === 'Done!'));
+  assert.ok(emitted.some((e) => e.type === 'result' && e.stopReason === 'end_turn'));
+  assert.equal(doneCalled, true);
 });

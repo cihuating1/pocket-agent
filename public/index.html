@@ -423,13 +423,24 @@ svg.ico.xs { width: 12.5px; height: 12.5px; }
   width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch;
   margin: 12px 0; border: 1px solid var(--border); border-radius: 10px;
 }
-.md-body table { border-collapse: collapse; width: 100%; min-width: 400px; font-size: 13.2px; }
+.md-body table { border-collapse: collapse; width: max-content; min-width: 100%; font-size: 13.2px; }
 .md-body th, .md-body td {
   border-bottom: 1px solid var(--border); border-right: 1px solid rgba(255,255,255,0.05);
   padding: 8.5px 11px; text-align: left; vertical-align: top;
+  min-width: 112px; max-width: 300px; line-height: 1.52;
+  word-break: break-word; overflow-wrap: break-word;
 }
-.md-body th { background: var(--surface-2); font-weight: 600; white-space: nowrap; color: var(--text); }
+.md-body th {
+  background: var(--surface-2); font-weight: 600; color: var(--text);
+  white-space: normal; max-width: 210px; line-height: 1.38;
+}
+.md-body td code.inline, .md-body th code.inline { word-break: break-word; }
 .md-body tbody tr:nth-child(even) td { background: rgba(255,255,255,0.018); }
+@media (max-width: 640px) {
+  .md-body table { font-size: 12.5px; }
+  .md-body th, .md-body td { padding: 7px 9px; min-width: 110px; max-width: 235px; }
+  .md-body th { max-width: 170px; }
+}
 
 .msg-foot {
   margin-top: 10px; padding-top: 6px; border-top: 1px solid rgba(255,255,255,0.04);

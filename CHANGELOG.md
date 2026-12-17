@@ -2,6 +2,12 @@
 
 All notable changes to **PocketAgent** are documented in this file.
 
+## [1.3.0] - 2026-12-17
+### Added
+- **Universal ACP (Agent Client Protocol) Adapter (`adapters/acp.mjs`)**: Full JSON-RPC 2.0 stdio driver supporting `initialize`, `session/new`, `session/load`, `session/prompt`, `session/update` (`agent_message_chunk`, `plan`, `tool_call`, `tool_call_update`), `session/cancel`, and configurable `session/request_permission` handling — compatible with OpenCode, Goose, Zed/JetBrains ACP bridges, and any custom ACP agent.
+### Fixed
+- **Mobile Markdown table layout**: Replaced cramped `white-space: nowrap` headers with balanced column widths (`min-width` / `max-width` + smooth horizontal scrolling inside `.table-wrap`) so wide tables remain readable on phone screens.
+
 ## [1.2.0] - 2026-12-17
 ### Added
 - **Per-session CLI engine switcher** in the composer & `⌘K` palette — switch seamlessly between `agy`, `claude`, `codex`, and `gemini` without restarting the server.

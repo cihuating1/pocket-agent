@@ -37,6 +37,11 @@ function loadConfig() {
     go2rtcUrl: process.env.AGY_GO2RTC_URL ?? fileCfg.go2rtcUrl ?? '',
     iceServers: Array.isArray(fileCfg.iceServers) ? fileCfg.iceServers : [],
     adapterBins: (fileCfg.adapterBins && typeof fileCfg.adapterBins === 'object') ? fileCfg.adapterBins : {},
+    acpCommand: process.env.AGY_ACP_COMMAND || fileCfg.acpCommand || '',
+    acpArgs: process.env.AGY_ACP_ARGS
+      ? process.env.AGY_ACP_ARGS.split(/\s+/).filter(Boolean)
+      : (Array.isArray(fileCfg.acpArgs) ? fileCfg.acpArgs : []),
+    acpAutoApprove: fileCfg.acpAutoApprove !== false,
     defaultModel: process.env.AGY_DEFAULT_MODEL || fileCfg.defaultModel || adapter.defaultModel,
     systemPromptPrefix: Array.isArray(fileCfg.systemPromptPrefix) && fileCfg.systemPromptPrefix.length
       ? fileCfg.systemPromptPrefix
@@ -123,6 +128,7 @@ function getAvailableModels(adapterId = ACTIVE_ADAPTER.id) {
 
 function getBinForAdapter(adapterId) {
   const adp = getAdapter(adapterId);
+  if (typeof adp.getCommand === 'function') return adp.getCommand(CONFIG);
   if (CONFIG.adapterBins?.[adp.id]) return CONFIG.adapterBins[adp.id];
   if (adp.id === CONFIG.adapter) return CONFIG.cliBin;
   return adp.defaultBin;
@@ -394,6 +400,7 @@ function dirTotalBytes(dirPath) {
 function stopRunSafely(runRef) {
   if (!runRef) return false;
   runRef.stoppedByUser = true;
+  try { runRef.acpDriver?.cancel(); } catch {}
   const targetChild = runRef.child;
   try {
     targetChild?.kill('SIGTERM');
@@ -680,12 +687,13 @@ function classifyToolCategory(toolName, params) {
 function startCliRun(session, userMsg, assistantMsg, modelId, inheritedClients = null) {
   const runAdapter = getAdapter(session.adapter || ACTIVE_ADAPTER.id);
   const runBin = getBinForAdapter(runAdapter.id);
+  const isAcp = runAdapter.transport === 'acp-stdio';
   const prompt = buildPrompt(userMsg.text, userMsg.attachments);
   const args = runAdapter.buildArgs({ prompt, config: CONFIG, uploadsDir: UPLOADS_DIR, modelId, conversationId: session.agyConversationId });
   const child = spawn(runBin, args, {
     cwd: CONFIG.workdir,
     env: runAdapter.buildEnv(CONFIG),
-    stdio: ['ignore', 'pipe', 'pipe'],
+    stdio: [isAcp ? 'pipe' : 'ignore', 'pipe', 'pipe'],
     shell: process.platform === 'win32',
   });
 
@@ -694,6 +702,7 @@ function startCliRun(session, userMsg, assistantMsg, modelId, inheritedClients =
     msgId: assistantMsg.id,
     adapter: runAdapter.id,
     child,
+    acpDriver: null,
     startedAt: Date.now(),
     clients: inheritedClients ? new Set(inheritedClients) : new Set(),
     stderrBuf: '',
@@ -701,62 +710,84 @@ function startCliRun(session, userMsg, assistantMsg, modelId, inheritedClients =
     stepTexts: new Map(),
     stoppedByUser: false,
   };
-  run.timer = setTimeout(() => { run.stoppedByUser = true; try { child.kill('SIGTERM'); } catch {} }, RUN_TIMEOUT_MS);
+  run.timer = setTimeout(() => { run.stoppedByUser = true; try { run.acpDriver?.cancel(); child.kill('SIGTERM'); } catch {} }, RUN_TIMEOUT_MS);
   activeRun = run;
+
+  const dispatchNormalizedEvent = (ev) => {
+    if (!ev) return;
+    if (ev.type === 'session_id' && ev.id && session.agyConversationId !== ev.id) {
+      session.agyConversationId = ev.id; saveStoreSoon();
+      broadcastEvent(run, { type: 'conv_id', sessionId: session.id, agyConversationId: ev.id });
+    } else if (ev.type === 'usage') {
+      session.contextUsage = buildContextUsage(ev.inputTokens, ev.cacheReadTokens, ev.outputTokens, modelId || session.model);
+      saveStoreSoon();
+      broadcastEvent(run, { type: 'context_usage', sessionId: session.id, contextUsage: session.contextUsage });
+    } else if (ev.type === 'text_delta' && ev.delta) {
+      const idx = ev.stepIndex ?? 0;
+      if (!run.stepTexts.has(idx) && assistantMsg.text.length > 0 && !assistantMsg.text.endsWith('\n')) {
+        assistantMsg.text += '\n\n';
+        broadcastEvent(run, { type: 'text_delta', sessionId: session.id, msgId: assistantMsg.id, delta: '\n\n' });
+      }
+      run.stepTexts.set(idx, (run.stepTexts.get(idx) || '') + ev.delta);
+      assistantMsg.text += ev.delta;
+      session.updatedAt = Date.now(); saveStoreSoon();
+      broadcastEvent(run, { type: 'text_delta', sessionId: session.id, msgId: assistantMsg.id, delta: ev.delta });
+    } else if (ev.type === 'plan' && Array.isArray(ev.steps)) {
+      assistantMsg.planSteps = ev.steps;
+      session.updatedAt = Date.now(); saveStoreSoon();
+      broadcastEvent(run, { type: 'plan', sessionId: session.id, msgId: assistantMsg.id, steps: assistantMsg.planSteps });
+    } else if (ev.type === 'tool') {
+      if (ev.filePath) {
+        if (!Array.isArray(assistantMsg.touchedFiles)) assistantMsg.touchedFiles = [];
+        if (!assistantMsg.touchedFiles.includes(ev.filePath)) assistantMsg.touchedFiles.push(ev.filePath);
+      }
+      const category = classifyToolCategory(ev.name, ev.params);
+      let toolRec = assistantMsg.tools.find((t) => t.stepIndex === ev.stepIndex);
+      if (!toolRec) {
+        toolRec = { stepIndex: ev.stepIndex, name: ev.name || 'tool', category, summary: ev.summary || '', filePath: ev.filePath || '', state: ev.state || 'ACTIVE', duration: ev.duration, outputPreview: ev.error || ev.output || '' };
+        assistantMsg.tools.push(toolRec);
+      } else {
+        if (ev.state) toolRec.state = ev.state;
+        if (ev.name && ev.name !== 'tool') toolRec.name = ev.name;
+        if (ev.summary && !toolRec.summary) toolRec.summary = ev.summary;
+        if (ev.filePath && !toolRec.filePath) toolRec.filePath = ev.filePath;
+        if (ev.duration != null) toolRec.duration = ev.duration;
+        if (ev.error) { toolRec.state = 'ERROR'; toolRec.outputPreview = ev.error; }
+        else if (ev.output) toolRec.outputPreview = ev.output;
+      }
+      session.updatedAt = Date.now(); saveStoreSoon();
+      broadcastEvent(run, { type: 'tool', sessionId: session.id, msgId: assistantMsg.id, tool: toolRec });
+    } else if (ev.type === 'result') {
+      if (ev.text && ev.text.trim() && !assistantMsg.text.trim()) assistantMsg.text = ev.text;
+      if (ev.usage) assistantMsg.usage = ev.usage;
+      if (typeof ev.duration === 'number') assistantMsg.duration = ev.duration;
+    }
+  };
+
+  if (isAcp && typeof runAdapter.createSessionDriver === 'function') {
+    run.acpDriver = runAdapter.createSessionDriver({
+      child,
+      prompt,
+      config: CONFIG,
+      modelId,
+      conversationId: session.agyConversationId,
+      onEvent: dispatchNormalizedEvent,
+      onDone: () => {
+        setTimeout(() => { try { if (!child.killed) child.kill('SIGTERM'); } catch {} }, 1200);
+      },
+    });
+  }
 
   const handleJsonLine = (line) => {
     const trimmed = line.trim();
     if (!trimmed || !trimmed.startsWith('{')) return;
     let obj; try { obj = JSON.parse(trimmed); } catch { return; }
-
+    if (run.acpDriver) {
+      run.acpDriver.handleMessage(obj);
+      return;
+    }
     for (const ev of runAdapter.parseEvent(obj)) {
-      if (ev.type === 'session_id' && ev.id && session.agyConversationId !== ev.id) {
-        session.agyConversationId = ev.id; saveStoreSoon();
-        broadcastEvent(run, { type: 'conv_id', sessionId: session.id, agyConversationId: ev.id });
-      } else if (ev.type === 'usage') {
-        session.contextUsage = buildContextUsage(ev.inputTokens, ev.cacheReadTokens, ev.outputTokens, modelId || session.model);
-        saveStoreSoon();
-        broadcastEvent(run, { type: 'context_usage', sessionId: session.id, contextUsage: session.contextUsage });
-      } else if (ev.type === 'text_delta' && ev.delta) {
-        const idx = ev.stepIndex ?? 0;
-        if (!run.stepTexts.has(idx) && assistantMsg.text.length > 0 && !assistantMsg.text.endsWith('\n')) {
-          assistantMsg.text += '\n\n';
-          broadcastEvent(run, { type: 'text_delta', sessionId: session.id, msgId: assistantMsg.id, delta: '\n\n' });
-        }
-        run.stepTexts.set(idx, (run.stepTexts.get(idx) || '') + ev.delta);
-        assistantMsg.text += ev.delta;
-        session.updatedAt = Date.now(); saveStoreSoon();
-        broadcastEvent(run, { type: 'text_delta', sessionId: session.id, msgId: assistantMsg.id, delta: ev.delta });
-      } else if (ev.type === 'plan' && Array.isArray(ev.steps)) {
-        assistantMsg.planSteps = ev.steps;
-        session.updatedAt = Date.now(); saveStoreSoon();
-        broadcastEvent(run, { type: 'plan', sessionId: session.id, msgId: assistantMsg.id, steps: assistantMsg.planSteps });
-      } else if (ev.type === 'tool') {
-        if (ev.filePath) {
-          if (!Array.isArray(assistantMsg.touchedFiles)) assistantMsg.touchedFiles = [];
-          if (!assistantMsg.touchedFiles.includes(ev.filePath)) assistantMsg.touchedFiles.push(ev.filePath);
-        }
-        const category = classifyToolCategory(ev.name, ev.params);
-        let toolRec = assistantMsg.tools.find((t) => t.stepIndex === ev.stepIndex);
-        if (!toolRec) {
-          toolRec = { stepIndex: ev.stepIndex, name: ev.name || 'tool', category, summary: ev.summary || '', filePath: ev.filePath || '', state: ev.state || 'ACTIVE', duration: ev.duration, outputPreview: ev.error || ev.output || '' };
-          assistantMsg.tools.push(toolRec);
-        } else {
-          if (ev.state) toolRec.state = ev.state;
-          if (ev.name && ev.name !== 'tool') toolRec.name = ev.name;
-          if (ev.summary && !toolRec.summary) toolRec.summary = ev.summary;
-          if (ev.filePath && !toolRec.filePath) toolRec.filePath = ev.filePath;
-          if (ev.duration != null) toolRec.duration = ev.duration;
-          if (ev.error) { toolRec.state = 'ERROR'; toolRec.outputPreview = ev.error; }
-          else if (ev.output) toolRec.outputPreview = ev.output;
-        }
-        session.updatedAt = Date.now(); saveStoreSoon();
-        broadcastEvent(run, { type: 'tool', sessionId: session.id, msgId: assistantMsg.id, tool: toolRec });
-      } else if (ev.type === 'result') {
-        if (ev.text && ev.text.trim() && !assistantMsg.text.trim()) assistantMsg.text = ev.text;
-        if (ev.usage) assistantMsg.usage = ev.usage;
-        if (typeof ev.duration === 'number') assistantMsg.duration = ev.duration;
-      }
+      dispatchNormalizedEvent(ev);
     }
   };
 
