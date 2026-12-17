@@ -20,7 +20,7 @@ export function getAdapter(id) {
 export function listAdapters() {
   return Object.values(ADAPTERS).map((a) => ({
     id: a.id,
-    name: a.name,
+    name: a.name || a.label || a.id,
     transport: a.transport || 'cli-stream',
     defaultBin: a.defaultBin,
     defaultModel: a.defaultModel,

@@ -16,7 +16,7 @@
 
 <br/>
 
-<img src="./docs/screenshots/desktop-workbench.png" alt="PocketAgent 桌面双栏工作台" width="100%" />
+<img src="./docs/screenshots/demo.gif" alt="PocketAgent 动态演示 — 多 CLI / 通用 ACP 实时切换、代码预览、⌘K 与中英双语" width="100%" />
 
 </div>
 

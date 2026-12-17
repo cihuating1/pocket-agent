@@ -17,7 +17,7 @@
 
 <br/>
 
-<img src="./docs/screenshots/desktop-workbench-en.png" alt="PocketAgent Desktop Split-Pane Workbench" width="100%" />
+<img src="./docs/screenshots/demo.gif" alt="PocketAgent Live Demo — Multi-CLI, Universal ACP, Split-Pane Preview, Cmd+K & i18n" width="100%" />
 
 </div>
 

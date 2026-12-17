@@ -4,8 +4,10 @@ import { PassThrough } from 'node:stream';
 import { getAdapter, listAdapters } from '../adapters/index.mjs';
 
 test('registry exposes all 5 CLI & protocol adapters (including universal ACP)', () => {
-  const ids = listAdapters().map((a) => a.id).sort();
+  const all = listAdapters();
+  const ids = all.map((a) => a.id).sort();
   assert.deepEqual(ids, ['acp', 'agy', 'claude', 'codex', 'gemini']);
+  for (const a of all) assert.ok(typeof a.name === 'string' && a.name.trim().length > 0, `missing name on ${a.id}`);
 });
 
 test('agy adapter builds args and parses step_update events', () => {
