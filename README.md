@@ -6,6 +6,7 @@
 
 *Put Claude Code, OpenAI Codex, Google Antigravity & Gemini CLIs in your pocket — a zero-dependency, ~30MB RAM, mobile-first cloud workbench with on-demand WebRTC/H.264 live browser takeover.*
 
+[![CI](https://github.com/cihuating1/pocket-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/cihuating1/pocket-agent/actions/workflows/ci.yml)
 [![Node.js >= 22](https://img.shields.io/badge/Node.js-%3E%3D22-339933?logo=node.js&logoColor=white)](https://nodejs.org/)
 [![Dependencies: 0](https://img.shields.io/badge/Dependencies-0-0ea5e9)](./package.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b.svg)](./LICENSE)
@@ -83,7 +84,7 @@ flowchart LR
 ### 1. 克隆与配置
 
 ```bash
-git clone https://github.com/<your-username>/pocket-agent.git
+git clone https://github.com/cihuating1/pocket-agent.git
 cd pocket-agent
 cp config.example.json config.local.json
 ```
