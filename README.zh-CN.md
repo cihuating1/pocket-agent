@@ -73,19 +73,20 @@
 
 ---
 
-## ⚡ 30 秒快速上手
+## ⚡ 30 秒快速上手（支持 VPS，也支持直接部署在个人 Windows/macOS/Linux 电脑）
 
 ```bash
 git clone https://github.com/cihuating1/pocket-agent.git
 cd pocket-agent
-cp config.example.json config.local.json
-# 编辑 config.local.json 修改 consoleToken、workdir 与 adapter，然后直接启动（免 npm install）：
-npm start
 
-# 或用环境变量临时切换任意 CLI 引擎：
-AGY_ADAPTER=codex  AGY_CONSOLE_TOKEN=my-secret npm start
-AGY_ADAPTER=claude AGY_CONSOLE_TOKEN=my-secret npm start
+# 零配置一键启动：自动探测本机已装的 CLI（codex/claude/agy/gemini）并生成随机 Token
+npm run quickstart
+
+# 没有云服务器、直接跑在自己电脑上？加 --tunnel 自动拉起 Cloudflare 临时隧道供手机直连：
+npm run tunnel
 ```
+
+启动后即可在输入框左下角或 `⌘K` 面板里**按会话实时切换 4 家 CLI 引擎**（无需重启服务），也可以在 `config.local.json` 中配置 `iceServers`（STUN / Cloudflare Calls TURN / `coturn`）加速移动弱网 WebRTC 连接。
 
 运行语法校验与多 CLI 适配器单测：
 

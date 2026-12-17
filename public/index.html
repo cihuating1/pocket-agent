@@ -987,6 +987,9 @@ svg.ico.xs { width: 12.5px; height: 12.5px; }
               <input type="file" id="fileInput" multiple hidden>
               <button class="cap-btn" id="attachBtn" title="上传图片或文件" data-ico="plus"></button>
               <button class="cap-btn" id="slashBtn" title="快捷指令 (/)" data-ico="slash"></button>
+              <div class="model-select-wrap" id="adapterSelectWrap" title="Switch CLI Engine / 切换 CLI 引擎" style="max-width:120px;">
+                <select class="model-select" id="adapterSelect" style="max-width:108px;"></select>
+              </div>
               <div class="model-select-wrap" title="切换模型">
                 <select class="model-select" id="modelSelect"></select>
                 <button class="cap-btn" id="syncModelsBtn" style="height:24px;min-width:24px;padding:0;" title="从 CLI 同步最新可用模型" data-ico="refresh" data-ico-cls="xs"></button>
@@ -1194,6 +1197,8 @@ function hydrateStaticIcons() {
 
 const state = {
   appTitle: 'PocketAgent',
+  adapter: 'agy',
+  adapters: [],
   models: [],
   sessions: [],
   currentSession: null,
@@ -1220,6 +1225,7 @@ const state = {
   browser: {
     connected: false,
     videoStreamEnabled: false,
+    iceServers: [],
     tabs: [],
     targetId: '',
     shotBase64: '',
@@ -1622,18 +1628,70 @@ window.triggerQuotaRefresh = async () => {
 $('ctxPill').onclick = openContextModal;
 $('quotaPill').onclick = () => { openQuotaModal(); if (!state.quota && !state.quotaRefreshing) window.triggerQuotaRefresh(); };
 
-function renderModelOptions(preferModel = '') {
-  const cur = preferModel || $('modelSelect').value || state.currentSession?.model || '';
-  $('modelSelect').innerHTML = state.models.map((m) => `<option value="${escHtml(m.id)}">${escHtml(m.label)}</option>`).join('');
-  if (cur && state.models.some((m) => m.id === cur)) $('modelSelect').value = cur;
+function getModelsForAdapter(adpId) {
+  const found = (state.adapters || []).find((a) => a.id === adpId);
+  if (found && Array.isArray(found.models) && found.models.length) return found.models;
+  return state.models || [];
 }
 
+function renderAdapterOptions(preferAdapter = '') {
+  const sel = $('adapterSelect');
+  if (!sel || !Array.isArray(state.adapters) || !state.adapters.length) return;
+  const cur = preferAdapter || state.currentSession?.adapter || state.adapter || state.adapters[0].id;
+  sel.innerHTML = state.adapters.map((a) => `<option value="${escHtml(a.id)}">${escHtml(a.name)}</option>`).join('');
+  if (state.adapters.some((a) => a.id === cur)) {
+    sel.value = cur;
+    state.adapter = cur;
+  }
+}
+
+function renderModelOptions(preferModel = '') {
+  const list = getModelsForAdapter(state.adapter);
+  state.models = list;
+  const cur = preferModel || $('modelSelect').value || state.currentSession?.model || '';
+  $('modelSelect').innerHTML = list.map((m) => `<option value="${escHtml(m.id)}">${escHtml(m.label)}</option>`).join('');
+  if (cur && list.some((m) => m.id === cur)) $('modelSelect').value = cur;
+}
+
+$('adapterSelect')?.addEventListener('change', async () => {
+  const nextAdp = $('adapterSelect').value;
+  if (!nextAdp) return;
+  state.adapter = nextAdp;
+  const adpMeta = (state.adapters || []).find((a) => a.id === nextAdp);
+  const nextModels = getModelsForAdapter(nextAdp);
+  const nextModel = adpMeta?.defaultModel || nextModels[0]?.id || '';
+  renderModelOptions(nextModel);
+  if (state.currentSession?.id) {
+    try {
+      const r = await fetch(`./api/session/${encodeURIComponent(state.currentSession.id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ adapter: nextAdp, model: $('modelSelect').value }),
+      });
+      const d = await r.json();
+      if (d?.ok && d.session) {
+        state.currentSession = d.session;
+        const idx = state.sessions.findIndex((s) => s.id === d.session.id);
+        if (idx >= 0) { state.sessions[idx].adapter = d.session.adapter; state.sessions[idx].model = d.session.model; }
+        renderSessionList();
+      }
+    } catch {}
+  }
+  showToast(L(`已切换引擎：${adpMeta?.name || nextAdp}`, `Switched CLI: ${adpMeta?.name || nextAdp}`), 1800);
+});
+
 window.syncLiveModels = async () => {
-  showToast('正在从 CLI 同步最新在役模型…', 4000);
+  showToast(L('正在从 CLI 同步最新在役模型…', 'Syncing models from CLI…'), 4000);
   try {
-    const r = await fetch('./api/models/sync', { method: 'POST' });
+    const r = await fetch('./api/models/sync', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ adapter: state.adapter }),
+    });
     const d = await r.json();
     if (d?.ok && Array.isArray(d.models) && d.models.length) {
+      const adpRec = (state.adapters || []).find((a) => a.id === (d.adapter || state.adapter));
+      if (adpRec) adpRec.models = d.models;
       state.models = d.models;
       renderModelOptions();
       showToast(`已同步 ${d.models.length} 个实时模型`);
@@ -1829,6 +1887,7 @@ function renderSessionList() {
           <span class="sess-title">${escHtml(s.title || L('新对话', 'New Chat'))}</span>
         </div>
         <div class="sess-meta">
+          ${s.adapter ? `<span style="opacity:.8;font-family:monospace;">${escHtml(s.adapter)}</span><span>·</span>` : ''}
           <span>${formatRelTime(s.updatedAt)}</span>
           ${s.messageCount ? `<span>· ${s.messageCount} ${L('条', 'msgs')}</span>` : ''}
         </div>
@@ -2101,6 +2160,15 @@ function buildCmdkItems(query) {
 
   for (const s of state.sessions.slice(0, 20)) {
     pushIf(L('切换会话', 'Sessions'), s.title || L('新对话', 'New Chat'), formatRelTime(s.updatedAt), s.pinned ? 'pin' : 'quote', () => loadSession(s.id));
+  }
+
+  for (const a of state.adapters || []) {
+    pushIf(L('切换 CLI 引擎', 'Switch CLI Engine'), a.name, `${a.defaultBin} · ${a.defaultModel}`, 'terminal', () => {
+      if ($('adapterSelect')) {
+        $('adapterSelect').value = a.id;
+        $('adapterSelect').dispatchEvent(new Event('change'));
+      }
+    });
   }
 
   for (const m of state.models) {
@@ -2931,12 +2999,21 @@ function openBrowserControlWs() {
 
 async function tryStartWebRtcVideo(streamName) {
   if (typeof RTCPeerConnection === 'undefined') return false;
-  const pc = new RTCPeerConnection({ iceServers: [{ urls: 'stun:stun.l.google.com:19302' }] });
+  const defaultIce = [
+    { urls: 'stun:stun.cloudflare.com:3478' },
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun.qq.com:3478' },
+    { urls: 'stun:stun.miwifi.com:3478' },
+  ];
+  const iceServers = (Array.isArray(state.browser.iceServers) && state.browser.iceServers.length)
+    ? [...state.browser.iceServers, ...defaultIce]
+    : defaultIce;
+  const pc = new RTCPeerConnection({ iceServers });
   state.browser.pc = pc;
   pc.addTransceiver('video', { direction: 'recvonly' });
 
   const connectedPromise = new Promise((resolve) => {
-    const timer = setTimeout(() => resolve(false), 2600);
+    const timer = setTimeout(() => resolve(false), 3200);
     const onState = () => {
       const s = pc.iceConnectionState || pc.connectionState;
       if (s === 'connected' || s === 'completed') { clearTimeout(timer); resolve(true); }
@@ -3030,9 +3107,9 @@ function tryStartMseWsVideo(streamName) {
               sb.addEventListener('updateend', () => {
                 if (video.buffered.length) {
                   const end = video.buffered.end(video.buffered.length - 1);
-                  if (end - video.currentTime > 0.35) video.currentTime = Math.max(0, end - 0.05);
-                  if (video.buffered.start(0) < end - 8 && !sb.updating) {
-                    try { sb.remove(0, end - 4); } catch {}
+                  if (end - video.currentTime > 0.22) video.currentTime = Math.max(0, end - 0.03);
+                  if (video.buffered.start(0) < end - 6 && !sb.updating) {
+                    try { sb.remove(0, end - 3); } catch {}
                   }
                 }
                 pump();
@@ -3050,7 +3127,7 @@ function tryStartMseWsVideo(streamName) {
           return;
         }
         if (ev.data instanceof ArrayBuffer) {
-          if (queue.length > 25) queue.shift();
+          if (queue.length > 10) queue.shift();
           queue.push(new Uint8Array(ev.data));
           pump();
         }
@@ -3360,10 +3437,10 @@ function getKeyModifiers(e) {
     if (tGesture === 'drag') {
       e.preventDefault();
       const now = Date.now();
-      if (now - tLastMoveTs >= 20) {
+      if (now - tLastMoveTs >= 18) {
         tLastMoveTs = now;
         const pos = getCanvasRemoteCoords(t.clientX, t.clientY);
-        if (pos) sendFastBrowserInput({ type: 'mousemove', x: pos.x, y: pos.y, buttons: 1 }, false);
+        if (pos) sendFastBrowserInput({ type: 'mousemove', x: pos.x, y: pos.y, buttons: 1 }, true);
       }
       tLastX = t.clientX; tLastY = t.clientY;
     } else if (tGesture === 'scroll') {
@@ -3665,6 +3742,10 @@ async function loadSession(id) {
   const d = await r.json();
   if (!d.ok) return;
   state.currentSession = d.session;
+  if (d.session.adapter) {
+    renderAdapterOptions(d.session.adapter);
+    renderModelOptions(d.session.model);
+  }
   if (Array.isArray(d.queue)) { state.queue = d.queue; renderQueueStrip(); }
   renderSessionList(); renderMessages(true); renderContextBar();
   if (state.wbOpen && state.wbTab === 'files' && state.files.root === 'session') refreshFilesPane();
@@ -3672,11 +3753,11 @@ async function loadSession(id) {
 }
 
 async function createNewChat() {
-  const r = await fetch('./api/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ model: $('modelSelect').value }) });
+  const r = await fetch('./api/session', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ adapter: state.adapter, model: $('modelSelect').value }) });
   const d = await r.json();
   if (d.ok) {
     state.currentSession = d.session;
-    state.sessions.unshift({ id: d.session.id, title: d.session.title, model: d.session.model, pinned: false, updatedAt: d.session.updatedAt, messageCount: 0 });
+    state.sessions.unshift({ id: d.session.id, title: d.session.title, adapter: d.session.adapter, model: d.session.model, pinned: false, updatedAt: d.session.updatedAt, messageCount: 0 });
     renderSessionList(); renderMessages(true); renderContextBar(); toggleDrawer(false);
   }
 }
@@ -3772,6 +3853,8 @@ async function initApp(preferId) {
   if (!d.ok) return;
 
   state.appTitle = d.appTitle || 'PocketAgent';
+  state.adapter = d.adapter || 'agy';
+  state.adapters = Array.isArray(d.adapters) ? d.adapters : [];
   applyI18n();
   state.models = d.models || [];
   state.sessions = d.sessions || [];
@@ -3789,6 +3872,7 @@ async function initApp(preferId) {
     return `<a class="btn" href="${escHtml(href)}">${escHtml(lk.label)}</a>`;
   }).join('');
 
+  renderAdapterOptions(state.adapter);
   renderModelOptions(d.defaultModel);
   renderSessionList();
   renderQuotaBar();
@@ -3802,6 +3886,7 @@ async function initApp(preferId) {
 
   if (!state.quota || (Date.now() - (state.quota.fetchedAt || 0) > 600000)) window.triggerQuotaRefresh();
   state.browser.videoStreamEnabled = Boolean(d.videoStreamEnabled);
+  state.browser.iceServers = Array.isArray(d.iceServers) ? d.iceServers : [];
   if (d.cdpEnabled) pollChromeStatus(); else $('chromePill').style.display = 'none';
 
   if (window.innerWidth > 1020) {

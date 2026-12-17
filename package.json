@@ -1,12 +1,18 @@
 {
   "name": "pocket-agent",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "PocketAgent (掌中智台) — Zero-dependency, mobile-first cloud workbench for Claude Code, Codex, Antigravity & Gemini CLIs with on-demand WebRTC/H.264 live browser takeover.",
   "type": "module",
   "main": "server.mjs",
+  "bin": {
+    "pocket-agent": "./cli.mjs"
+  },
   "scripts": {
     "start": "node server.mjs",
-    "check": "node --check server.mjs && node --check adapters/index.mjs && node --check adapters/agy.mjs && node --check adapters/claude.mjs && node --check adapters/codex.mjs && node --check adapters/gemini.mjs",
+    "quickstart": "node cli.mjs",
+    "setup": "node cli.mjs --setup",
+    "tunnel": "node cli.mjs --tunnel",
+    "check": "node --check cli.mjs && node --check server.mjs && node --check adapters/index.mjs && node --check adapters/agy.mjs && node --check adapters/claude.mjs && node --check adapters/codex.mjs && node --check adapters/gemini.mjs",
     "test": "node --test tests/*.test.mjs"
   },
   "engines": {

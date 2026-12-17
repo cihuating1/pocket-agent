@@ -35,6 +35,8 @@ function loadConfig() {
     brainDir: process.env.AGY_BRAIN_DIR || fileCfg.brainDir || path.join(process.env.HOME || '', '.gemini/antigravity-cli/brain'),
     cdpUrl: process.env.AGY_CDP_URL ?? fileCfg.cdpUrl ?? 'http://127.0.0.1:9222',
     go2rtcUrl: process.env.AGY_GO2RTC_URL ?? fileCfg.go2rtcUrl ?? '',
+    iceServers: Array.isArray(fileCfg.iceServers) ? fileCfg.iceServers : [],
+    adapterBins: (fileCfg.adapterBins && typeof fileCfg.adapterBins === 'object') ? fileCfg.adapterBins : {},
     defaultModel: process.env.AGY_DEFAULT_MODEL || fileCfg.defaultModel || adapter.defaultModel,
     systemPromptPrefix: Array.isArray(fileCfg.systemPromptPrefix) && fileCfg.systemPromptPrefix.length
       ? fileCfg.systemPromptPrefix
@@ -111,26 +113,44 @@ try {
   if (cached && Array.isArray(cached.models) && cached.models.length) modelsCache = cached;
 } catch {}
 
-function getAvailableModels() {
-  if (CONFIG.models) return CONFIG.models;
-  if (modelsCache?.adapter === ACTIVE_ADAPTER.id && modelsCache?.models?.length) return modelsCache.models;
-  return ACTIVE_ADAPTER.defaultModels;
+function getAvailableModels(adapterId = ACTIVE_ADAPTER.id) {
+  const adp = getAdapter(adapterId);
+  if (CONFIG.models && adp.id === ACTIVE_ADAPTER.id) return CONFIG.models;
+  if (modelsCache?.byAdapter?.[adp.id]?.models?.length) return modelsCache.byAdapter[adp.id].models;
+  if (modelsCache?.adapter === adp.id && modelsCache?.models?.length) return modelsCache.models;
+  return adp.defaultModels;
 }
 
-function runSyncModels() {
+function getBinForAdapter(adapterId) {
+  const adp = getAdapter(adapterId);
+  if (CONFIG.adapterBins?.[adp.id]) return CONFIG.adapterBins[adp.id];
+  if (adp.id === CONFIG.adapter) return CONFIG.cliBin;
+  return adp.defaultBin;
+}
+
+function runSyncModels(adapterId = ACTIVE_ADAPTER.id) {
   if (modelsSyncingPromise) return modelsSyncingPromise;
-  modelsSyncingPromise = ACTIVE_ADAPTER.syncModels(CONFIG).then((res) => {
+  const adp = getAdapter(adapterId);
+  const runCfg = { ...CONFIG, cliBin: getBinForAdapter(adp.id) };
+  modelsSyncingPromise = adp.syncModels(runCfg).then((res) => {
     modelsSyncingPromise = null;
     if (res.ok && res.models?.length) {
-      modelsCache = { adapter: ACTIVE_ADAPTER.id, fetchedAt: Date.now(), models: res.models };
+      const prevBy = modelsCache?.byAdapter || {};
+      const now = Date.now();
+      modelsCache = {
+        adapter: adp.id,
+        fetchedAt: now,
+        models: res.models,
+        byAdapter: { ...prevBy, [adp.id]: { fetchedAt: now, models: res.models } },
+      };
       try {
         const tmp = `${MODELS_CACHE_FILE}.tmp`;
         fs.writeFileSync(tmp, JSON.stringify(modelsCache, null, 2));
         fs.renameSync(tmp, MODELS_CACHE_FILE);
       } catch {}
-      return { ok: true, models: res.models, fetchedAt: modelsCache.fetchedAt };
+      return { ok: true, adapter: adp.id, models: res.models, fetchedAt: now };
     }
-    return { ok: false, error: res.error || 'Model sync failed', models: getAvailableModels() };
+    return { ok: false, adapter: adp.id, error: res.error || 'Model sync failed', models: getAvailableModels(adp.id) };
   });
   return modelsSyncingPromise;
 }
@@ -658,17 +678,21 @@ function classifyToolCategory(toolName, params) {
 }
 
 function startCliRun(session, userMsg, assistantMsg, modelId, inheritedClients = null) {
+  const runAdapter = getAdapter(session.adapter || ACTIVE_ADAPTER.id);
+  const runBin = getBinForAdapter(runAdapter.id);
   const prompt = buildPrompt(userMsg.text, userMsg.attachments);
-  const args = ACTIVE_ADAPTER.buildArgs({ prompt, config: CONFIG, uploadsDir: UPLOADS_DIR, modelId, conversationId: session.agyConversationId });
-  const child = spawn(CONFIG.cliBin, args, {
+  const args = runAdapter.buildArgs({ prompt, config: CONFIG, uploadsDir: UPLOADS_DIR, modelId, conversationId: session.agyConversationId });
+  const child = spawn(runBin, args, {
     cwd: CONFIG.workdir,
-    env: ACTIVE_ADAPTER.buildEnv(CONFIG),
+    env: runAdapter.buildEnv(CONFIG),
     stdio: ['ignore', 'pipe', 'pipe'],
+    shell: process.platform === 'win32',
   });
 
   const run = {
     sessionId: session.id,
     msgId: assistantMsg.id,
+    adapter: runAdapter.id,
     child,
     startedAt: Date.now(),
     clients: inheritedClients ? new Set(inheritedClients) : new Set(),
@@ -685,7 +709,7 @@ function startCliRun(session, userMsg, assistantMsg, modelId, inheritedClients =
     if (!trimmed || !trimmed.startsWith('{')) return;
     let obj; try { obj = JSON.parse(trimmed); } catch { return; }
 
-    for (const ev of ACTIVE_ADAPTER.parseEvent(obj)) {
+    for (const ev of runAdapter.parseEvent(obj)) {
       if (ev.type === 'session_id' && ev.id && session.agyConversationId !== ev.id) {
         session.agyConversationId = ev.id; saveStoreSoon();
         broadcastEvent(run, { type: 'conv_id', sessionId: session.id, agyConversationId: ev.id });
@@ -855,13 +879,13 @@ const server = http.createServer(async (req, res) => {
       const summaries = store.sessions
         .slice()
         .sort((a, b) => ((b.pinned ? 1 : 0) - (a.pinned ? 1 : 0)) || ((b.updatedAt || 0) - (a.updatedAt || 0)))
-        .map((s) => ({ id: s.id, title: s.title, model: s.model, pinned: Boolean(s.pinned), agyConversationId: s.agyConversationId || '', updatedAt: s.updatedAt, messageCount: (s.messages || []).length }));
+        .map((s) => ({ id: s.id, title: s.title, adapter: s.adapter || ACTIVE_ADAPTER.id, model: s.model, pinned: Boolean(s.pinned), agyConversationId: s.agyConversationId || '', updatedAt: s.updatedAt, messageCount: (s.messages || []).length }));
       sendJson(res, 200, {
         ok: true,
         appTitle: CONFIG.appTitle,
         adapter: ACTIVE_ADAPTER.id,
-        adapters: listAdapters(),
-        models: getAvailableModels(),
+        adapters: listAdapters().map((a) => ({ ...a, models: getAvailableModels(a.id) })),
+        models: getAvailableModels(ACTIVE_ADAPTER.id),
         modelsSyncedAt: modelsCache?.fetchedAt || 0,
         defaultModel: store.defaultModel || CONFIG.defaultModel,
         sessions: summaries,
@@ -874,13 +898,19 @@ const server = http.createServer(async (req, res) => {
         fileRoots: getEffectiveFileRoots().map((r) => ({ id: r.id, label: r.label })),
         cdpEnabled: Boolean(CONFIG.cdpUrl),
         videoStreamEnabled: Boolean(CONFIG.go2rtcUrl),
+        iceServers: CONFIG.iceServers,
         hasQqBridge: false,
         hasV1Import: false,
       });
       return;
     }
 
-    if (req.method === 'POST' && pathname === '/api/models/sync') { sendJson(res, 200, await runSyncModels()); return; }
+    if (req.method === 'POST' && pathname === '/api/models/sync') {
+      const body = await readJsonBody(req).catch(() => ({}));
+      const targetAdp = body?.adapter ? getAdapter(body.adapter).id : ACTIVE_ADAPTER.id;
+      sendJson(res, 200, await runSyncModels(targetAdp));
+      return;
+    }
     if (req.method === 'GET' && pathname === '/api/quota') { sendJson(res, 200, { ok: true, quota: quotaCache, refreshing: Boolean(quotaRefreshingPromise) }); return; }
     if (req.method === 'POST' && pathname === '/api/quota/refresh') {
       const result = await refreshQuota();
@@ -899,9 +929,11 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === 'POST' && pathname === '/api/session') {
       const body = await readJsonBody(req);
-      const model = validateModelId(body.model, store.defaultModel || CONFIG.defaultModel);
-      const session = { id: 's_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex'), title: String(body.title || '新对话').slice(0, 60), model, pinned: Boolean(body.pinned), agyConversationId: validateConversationId(body.agyConversationId), createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
-      store.sessions.unshift(session); store.defaultModel = model; saveStoreNow();
+      const adp = getAdapter(body.adapter || store.defaultAdapter || CONFIG.adapter);
+      const fallbackModel = (adp.id === ACTIVE_ADAPTER.id && store.defaultModel) ? store.defaultModel : adp.defaultModel;
+      const model = validateModelId(body.model, fallbackModel);
+      const session = { id: 's_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex'), title: String(body.title || 'New Chat').slice(0, 60), adapter: adp.id, model, pinned: Boolean(body.pinned), agyConversationId: validateConversationId(body.agyConversationId), createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
+      store.sessions.unshift(session); store.defaultAdapter = adp.id; store.defaultModel = model; saveStoreNow();
       sendJson(res, 200, { ok: true, session });
       return;
     }
@@ -920,6 +952,16 @@ const server = http.createServer(async (req, res) => {
       const body = await readJsonBody(req);
       if (body.title !== undefined) store.sessions[idx].title = String(body.title).trim().slice(0, 60) || 'Untitled';
       if (body.pinned !== undefined) store.sessions[idx].pinned = Boolean(body.pinned);
+      if (body.adapter !== undefined) {
+        const nextAdp = getAdapter(body.adapter);
+        if ((store.sessions[idx].adapter || ACTIVE_ADAPTER.id) !== nextAdp.id) {
+          store.sessions[idx].adapter = nextAdp.id;
+          store.sessions[idx].agyConversationId = '';
+          store.sessions[idx].model = body.model ? validateModelId(body.model, nextAdp.defaultModel) : nextAdp.defaultModel;
+          store.defaultAdapter = nextAdp.id;
+          store.defaultModel = store.sessions[idx].model;
+        }
+      }
       if (body.model !== undefined) { const m = validateModelId(body.model, store.sessions[idx].model); store.sessions[idx].model = m; store.defaultModel = m; }
       saveStoreNow();
       sendJson(res, 200, { ok: true, session: store.sessions[idx] });

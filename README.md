@@ -99,43 +99,41 @@ Switch engines via `AGY_ADAPTER` or `"adapter"` in `config.local.json`:
 
 ## ⚡ 30-Second Quick Start
 
-### 1. Clone & Configure
+### 1. Zero-Config Quick Start (VPS or Personal PC — No `npm install`)
 
 ```bash
 git clone https://github.com/cihuating1/pocket-agent.git
 cd pocket-agent
-cp config.example.json config.local.json
+
+# Auto-detects installed CLIs (codex/claude/agy/gemini), generates a strong token & starts immediately:
+npm run quickstart
+
+# On a personal PC with no VPS? Add --tunnel to get an instant mobile HTTPS URL via cloudflared:
+npm run tunnel
 ```
 
-Edit `config.local.json` (set a strong `consoleToken`, `workdir`, and preferred `adapter`):
+Or configure manually (`cp config.example.json config.local.json`) and switch engines live from the UI composer or `⌘K` palette — **each session can run a different CLI engine without restarting the server**.
 
-```json
-{
-  "port": 3296,
-  "host": "127.0.0.1",
-  "appTitle": "PocketAgent",
-  "adapter": "codex",
-  "workdir": "/path/to/your/workspace",
-  "consoleToken": "replace-with-a-strong-random-token"
-}
-```
-
-### 2. Run Directly (No `npm install` Required)
+### 2. Optional Environment Overrides / Docker
 
 ```bash
-# Start with config.local.json
-npm start
-
-# Or pick any CLI adapter on the fly
+# Override default adapter on startup
 AGY_ADAPTER=codex  AGY_CONSOLE_TOKEN=my-secret npm start
 AGY_ADAPTER=claude AGY_CONSOLE_TOKEN=my-secret npm start
-AGY_ADAPTER=gemini AGY_CONSOLE_TOKEN=my-secret npm start
-AGY_ADAPTER=agy    AGY_CONSOLE_TOKEN=my-secret npm start
+
+# Or run via Docker Compose
+docker compose up -d
 ```
 
 Open `http://127.0.0.1:3296/` in your browser (or add to your phone's home screen).
 
-### 3. Verify & Run Unit Tests
+### 3. Works on a Personal PC (Windows / macOS / Linux) Without a VPS
+
+- **95% of features work natively on any PC**: all 4 CLI adapters (including Windows `.cmd` binaries), per-session engine switching, workspace file preview, `⌘K` palette, message queueing, and Chrome CDP live takeover (just start local Chrome/Edge with `--remote-debugging-port=9222`).
+- **Phone access without a VPS**: run `npm run tunnel` (Cloudflare Quick Tunnel) or `node cli.mjs --lan` (Wi-Fi / Tailscale).
+- Only the optional Linux `x11grab` command in `deploy/go2rtc.example.yaml` is Linux-specific (macOS/Windows can use CDP mode directly, or `avfoundation`/`gdigrab` with `go2rtc`).
+
+### 4. Verify & Run Unit Tests
 
 ```bash
 npm run check   # Syntax-check server.mjs and all 4 adapters
