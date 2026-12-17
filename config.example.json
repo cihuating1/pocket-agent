@@ -9,6 +9,7 @@
   "consoleToken": "change-me-to-a-strong-random-token",
   "brainDir": "",
   "cdpUrl": "http://127.0.0.1:9222",
+  "go2rtcUrl": "",
   "defaultModel": "gemini-4-carbon-medium",
   "systemPromptPrefix": [
     "You are replying in Antigravity Web Workbench (Markdown, tables, code blocks, and live workbench panels are supported). Keep responses clear, accurate, and concise."

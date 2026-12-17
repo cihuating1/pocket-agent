@@ -1,4 +1,5 @@
 import http from 'node:http';
+import net from 'node:net';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -30,6 +31,7 @@ function loadConfig() {
     consoleToken: process.env.AGY_CONSOLE_TOKEN || fileCfg.consoleToken || '',
     brainDir: process.env.AGY_BRAIN_DIR || fileCfg.brainDir || path.join(process.env.HOME || '', '.gemini/antigravity-cli/brain'),
     cdpUrl: process.env.AGY_CDP_URL ?? fileCfg.cdpUrl ?? 'http://127.0.0.1:9222',
+    go2rtcUrl: process.env.AGY_GO2RTC_URL ?? fileCfg.go2rtcUrl ?? '',
     defaultModel: process.env.AGY_DEFAULT_MODEL || fileCfg.defaultModel || 'gemini-4-carbon-medium',
     systemPromptPrefix: Array.isArray(fileCfg.systemPromptPrefix) && fileCfg.systemPromptPrefix.length
       ? fileCfg.systemPromptPrefix
@@ -878,6 +880,7 @@ const server = http.createServer(async (req, res) => {
         footerLinks: CONFIG.footerLinks,
         fileRoots: getEffectiveFileRoots().map((r) => ({ id: r.id, label: r.label })),
         cdpEnabled: Boolean(CONFIG.cdpUrl),
+        videoStreamEnabled: Boolean(CONFIG.go2rtcUrl),
         hasQqBridge: false,
         hasV1Import: false,
       });
@@ -1055,6 +1058,32 @@ const server = http.createServer(async (req, res) => {
         const shot = await capturePageState(target, body.quality);
         sendJson(res, 200, { ok: true, ...shot, tabs: pages.map(({ id, title, url }) => ({ id, title, url })) });
       } catch (err) { sendJson(res, 502, { ok: false, error: String(err?.message || err) }); }
+      return;
+    }
+    if (req.method === 'POST' && pathname === '/api/browser/whep') {
+      if (!CONFIG.go2rtcUrl) { sendJson(res, 404, { ok: false, error: 'go2rtc not configured' }); return; }
+      const stream = urlObj.searchParams.get('stream') === 'chrome_hd' ? 'chrome_hd' : 'chrome';
+      const chunks = []; let total = 0;
+      for await (const c of req) { total += c.length; if (total > 256 * 1024) { sendJson(res, 413, { ok: false, error: 'SDP too large' }); return; } chunks.push(c); }
+      try {
+        const upResp = await fetch(CONFIG.go2rtcUrl.replace(/\/+$/, '') + `/api/webrtc?src=${encodeURIComponent(stream)}`, {
+          method: 'POST', headers: { 'Content-Type': 'application/sdp' }, body: Buffer.concat(chunks).toString('utf8'), signal: AbortSignal.timeout(10000),
+        });
+        res.writeHead(upResp.status, { 'Content-Type': upResp.headers.get('content-type') || 'application/sdp', 'Cache-Control': 'no-store' });
+        res.end(await upResp.text());
+      } catch (err) { sendJson(res, 502, { ok: false, error: String(err?.message || err) }); }
+      return;
+    }
+    if (req.method === 'GET' && pathname === '/api/browser/mp4') {
+      if (!CONFIG.go2rtcUrl) { sendJson(res, 404, { ok: false, error: 'go2rtc not configured' }); return; }
+      const stream = urlObj.searchParams.get('stream') === 'chrome_hd' ? 'chrome_hd' : 'chrome';
+      const upReq = http.request(new URL(CONFIG.go2rtcUrl.replace(/\/+$/, '') + `/api/stream.mp4?src=${encodeURIComponent(stream)}`), { method: 'GET' }, (upRes) => {
+        res.writeHead(upRes.statusCode || 200, { 'Content-Type': upRes.headers['content-type'] || 'video/mp4', 'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no' });
+        upRes.pipe(res);
+      });
+      upReq.on('error', () => { if (!res.headersSent) sendJson(res, 502, { ok: false, error: 'Stream error' }); else try { res.end(); } catch {} });
+      req.on('close', () => { try { upReq.destroy(); } catch {} });
+      upReq.end();
       return;
     }
     if (req.method === 'GET' && pathname === '/api/browser/stream') {
@@ -1327,6 +1356,109 @@ const server = http.createServer(async (req, res) => {
     if (!res.headersSent) sendJson(res, 500, { ok: false, error: String(err?.message || err) });
     else try { res.end(); } catch {}
   }
+});
+
+function writeWsTextFrame(socket, str) {
+  if (!socket || socket.destroyed) return;
+  const payload = Buffer.from(String(str), 'utf8');
+  const len = payload.length;
+  let header;
+  if (len < 126) header = Buffer.from([0x81, len]);
+  else if (len < 65536) { header = Buffer.alloc(4); header[0] = 0x81; header[1] = 126; header.writeUInt16BE(len, 2); }
+  else { header = Buffer.alloc(10); header[0] = 0x81; header[1] = 127; header.writeBigUInt64BE(BigInt(len), 2); }
+  try { socket.write(Buffer.concat([header, payload])); } catch {}
+}
+
+function attachSimpleWsParser(socket, onText, onClose) {
+  let buf = Buffer.alloc(0);
+  socket.on('data', (chunk) => {
+    buf = Buffer.concat([buf, chunk]);
+    while (buf.length >= 2) {
+      const opcode = buf[0] & 0x0f;
+      const masked = (buf[1] & 0x80) !== 0;
+      let payloadLen = buf[1] & 0x7f;
+      let offset = 2;
+      if (payloadLen === 126) { if (buf.length < 4) return; payloadLen = buf.readUInt16BE(2); offset = 4; }
+      else if (payloadLen === 127) { if (buf.length < 10) return; payloadLen = Number(buf.readBigUInt64BE(2)); offset = 10; }
+      const maskLen = masked ? 4 : 0;
+      if (payloadLen > 1024 * 1024) { socket.destroy(); return; }
+      if (buf.length < offset + maskLen + payloadLen) return;
+      let payload = buf.subarray(offset + maskLen, offset + maskLen + payloadLen);
+      if (masked) {
+        const mask = buf.subarray(offset, offset + 4);
+        const unmasked = Buffer.allocUnsafe(payloadLen);
+        for (let i = 0; i < payloadLen; i++) unmasked[i] = payload[i] ^ mask[i & 3];
+        payload = unmasked;
+      }
+      buf = buf.subarray(offset + maskLen + payloadLen);
+      if (opcode === 0x8) { try { socket.end(Buffer.from([0x88, 0x00])); } catch {} onClose(); return; }
+      if (opcode === 0x9) { try { socket.write(Buffer.concat([Buffer.from([0x8a, Math.min(125, payload.length)]), payload.subarray(0, 125)])); } catch {} continue; }
+      if (opcode === 0x1) onText(payload.toString('utf8'));
+    }
+  });
+  socket.on('close', onClose);
+  socket.on('error', onClose);
+}
+
+server.on('upgrade', async (req, socket, head) => {
+  try {
+    const urlObj = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+    const pathname = urlObj.pathname.replace(/^\/(workbench|agy-v2|agy)(?=\/|$)/, '') || '/';
+    if (!checkAuth(req, urlObj)) { socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n'); socket.destroy(); return; }
+
+    if (pathname === '/ws/video' && CONFIG.go2rtcUrl) {
+      const stream = urlObj.searchParams.get('stream') === 'chrome_hd' ? 'chrome_hd' : 'chrome';
+      const upUrl = new URL(CONFIG.go2rtcUrl);
+      const upSock = net.connect(Number(upUrl.port || 1984), upUrl.hostname, () => {
+        upSock.write([`GET /api/ws?src=${encodeURIComponent(stream)} HTTP/1.1`, `Host: ${upUrl.host}`, 'Upgrade: websocket', 'Connection: Upgrade', `Sec-WebSocket-Key: ${req.headers['sec-websocket-key'] || ''}`, `Sec-WebSocket-Version: ${req.headers['sec-websocket-version'] || '13'}`, '', ''].join('\r\n'));
+        if (head && head.length) upSock.write(head);
+        upSock.pipe(socket); socket.pipe(upSock);
+      });
+      const killBoth = () => { try { upSock.destroy(); } catch {} try { socket.destroy(); } catch {} };
+      upSock.on('error', killBoth); socket.on('error', killBoth); upSock.on('close', killBoth); socket.on('close', killBoth);
+      return;
+    }
+
+    if (pathname === '/ws/browser') {
+      const wsKey = req.headers['sec-websocket-key'];
+      if (!wsKey) { socket.destroy(); return; }
+      let resolved;
+      try { resolved = await resolveBrowserTarget(urlObj.searchParams.get('targetId') || ''); }
+      catch { socket.write('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n'); socket.destroy(); return; }
+      const { target, pages } = resolved;
+      if (!target.wsUrl) { socket.write('HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n'); socket.destroy(); return; }
+      const accept = crypto.createHash('sha1').update(wsKey + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+      socket.write(['HTTP/1.1 101 Switching Protocols', 'Upgrade: websocket', 'Connection: Upgrade', `Sec-WebSocket-Accept: ${accept}`, '', ''].join('\r\n'));
+      const cdpWs = new WebSocket(target.wsUrl);
+      let cdpId = 1; let closed = false; let metaReqId = -1;
+      let lastMeta = { title: target.title, url: target.url, width: 1280, height: 800, scrollY: 0, scrollHeight: 800 };
+      const sendCdp = (method, params = {}) => { if (closed || cdpWs.readyState !== WebSocket.OPEN) return -1; const id = cdpId++; try { cdpWs.send(JSON.stringify({ id, method, params })); return id; } catch { return -1; } };
+      const requestMeta = () => { metaReqId = sendCdp('Runtime.evaluate', { expression: `JSON.stringify({title:document.title||'',url:location.href||'',width:window.innerWidth||1280,height:window.innerHeight||800,scrollY:Math.round(window.scrollY||0),scrollHeight:Math.round(document.documentElement?.scrollHeight||800)})`, returnByValue: true }); };
+      const cleanup = () => { if (closed) return; closed = true; clearInterval(metaTimer); try { cdpWs.close(); } catch {} try { socket.destroy(); } catch {} };
+      const metaTimer = setInterval(async () => {
+        if (closed) return;
+        requestMeta();
+        try { const cur = await listBrowserPages(); writeWsTextFrame(socket, JSON.stringify({ type: 'tabs', tabs: cur.map(({ id, title, url }) => ({ id, title, url })) })); } catch {}
+      }, 2500);
+      cdpWs.addEventListener('open', () => { sendCdp('Page.enable'); requestMeta(); writeWsTextFrame(socket, JSON.stringify({ type: 'ready', targetId: target.id, tabs: pages.map(({ id, title, url }) => ({ id, title, url })) })); });
+      cdpWs.addEventListener('message', (ev) => {
+        if (closed) return;
+        let msg; try { msg = JSON.parse(String(ev.data)); } catch { return; }
+        if (msg.method === 'Page.frameNavigated' || msg.method === 'Page.navigatedWithinDocument') { requestMeta(); return; }
+        if (msg.id === metaReqId && msg.result?.result?.value) { try { lastMeta = { ...lastMeta, ...JSON.parse(msg.result.result.value) }; writeWsTextFrame(socket, JSON.stringify({ type: 'meta', meta: lastMeta })); } catch {} }
+      });
+      cdpWs.addEventListener('close', cleanup); cdpWs.addEventListener('error', cleanup);
+      attachSimpleWsParser(socket, (rawText) => {
+        if (closed) return;
+        let data; try { data = JSON.parse(rawText); } catch { return; }
+        for (const ev of (Array.isArray(data.events) ? data.events : [data]).slice(0, 40)) {
+          for (const c of buildInputCdpCommands(ev)) sendCdp(c.method, c.params);
+        }
+      }, cleanup);
+      return;
+    }
+    socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n'); socket.destroy();
+  } catch { try { socket.destroy(); } catch {} }
 });
 
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
