@@ -611,6 +611,29 @@ svg.ico.xs { width: 12.5px; height: 12.5px; }
 }
 .workbench.fullscreen .br-meta-line,
 .workbench.fullscreen #brTipLine { display: none !important; }
+.workbench.fullscreen .br-stage.zoomed {
+  overflow: auto; justify-content: flex-start; align-items: flex-start;
+  -webkit-overflow-scrolling: touch;
+}
+.workbench.fullscreen .br-stage.zoomed .br-canvas-wrap {
+  width: calc(min(calc(100cqw - 12px), calc((100cqh - 12px) * var(--br-ar, 1.6))) * var(--br-zoom, 1));
+  max-width: none; max-height: none;
+}
+@media (max-width: 860px) {
+  .workbench.fullscreen.mobile-immersive .wb-head { display: none; }
+  .workbench.fullscreen.mobile-immersive:not(.show-chrome) .br-tabs-bar,
+  .workbench.fullscreen.mobile-immersive:not(.show-chrome) .br-url-bar { display: none; }
+  .workbench.fullscreen.mobile-immersive .br-stage { padding: 3px; }
+  .workbench.fullscreen.mobile-immersive .br-canvas-wrap {
+    border-radius: 6px;
+    width: min(calc(100cqw - 6px), calc((100cqh - 6px) * var(--br-ar, 1.6)));
+    max-width: calc(100cqw - 6px); max-height: calc(100cqh - 6px);
+  }
+  .workbench.fullscreen.mobile-immersive .br-stage.zoomed .br-canvas-wrap {
+    width: calc((100cqw - 6px) * var(--br-zoom, 1));
+    max-width: none; max-height: none;
+  }
+}
 @media (max-width: 1020px) {
   .workbench {
     position: fixed; top: 0; right: 0; bottom: 0; width: min(94vw, 500px);
@@ -900,6 +923,9 @@ svg.ico.xs { width: 12.5px; height: 12.5px; }
         <span class="dot" id="statusDot"></span>
         <span id="chatTitle">PocketAgent · 掌中智台</span>
       </div>
+      <button class="wb-toggle-btn" id="langBtn" onclick="toggleLanguage()" title="Switch Language / 切换语言">
+        <span id="langBtnText">EN</span>
+      </button>
       <button class="wb-toggle-btn" id="cmdkBtn" title="全局命令面板 (⌘K / Ctrl+K)">
         <span data-ico="command" data-ico-cls="sm"></span>
         <span class="kbd-hint">⌘K</span>
@@ -1037,6 +1063,9 @@ svg.ico.xs { width: 12.5px; height: 12.5px; }
       <div class="br-controls">
         <div class="br-ctrl-row">
           <button class="btn sm primary" id="brKbdBtn" style="display:none;" onclick="focusRemoteKeyboard()" title="唤起手机/系统键盘直接输入">⌨️ 键盘</button>
+          <button class="btn sm" id="brTouchModeBtn" style="display:none;" onclick="toggleBrowserTouchMode()" title="切换单指滚动 / 单指拖拽模式（滑块验证请用拖拽）">✋ 智能拖拽</button>
+          <button class="btn sm" id="brZoomBtn" style="display:none;" onclick="cycleBrowserZoom()" title="放大远程画面方便手机精准点击">🔍 1x</button>
+          <button class="btn sm" id="brChromeToggleBtn" style="display:none;" onclick="toggleMobileBrowserChrome()" title="展开/收起地址栏与标签页">🌐 网址</button>
           <button class="btn sm" id="brPasteBtn" style="display:none;" onclick="pasteClipboardToBrowser()" title="把剪贴板粘贴到远程焦点">📋 粘贴</button>
           <button class="btn sm" onclick="browserScroll(-500)"><span data-ico="arrowUp" data-ico-cls="xs"></span>上滚</button>
           <button class="btn sm" onclick="browserScroll(500)"><span data-ico="arrowDown" data-ico-cls="xs"></span>下滚</button>
@@ -1202,6 +1231,9 @@ const state = {
     takeoverMode: '',
     hd: false,
     autoFulled: false,
+    touchDragMode: false,
+    zoom: 1,
+    mobileChromeOpen: false,
     streamId: '',
     streamAbort: null,
     pc: null,
@@ -1217,6 +1249,99 @@ const state = {
 };
 
 const $ = (id) => document.getElementById(id);
+
+// ============================================================
+// Lightweight Zero-Dep i18n (English / 简体中文)
+// ============================================================
+function detectInitialLang() {
+  try {
+    const qp = new URLSearchParams(location.search).get('lang');
+    if (qp === 'en' || qp === 'zh') return qp;
+    const saved = localStorage.getItem('pocket_lang');
+    if (saved === 'en' || saved === 'zh') return saved;
+  } catch {}
+  return String(navigator.language || '').toLowerCase().startsWith('zh') ? 'zh' : 'en';
+}
+state.lang = detectInitialLang();
+const isEn = () => state.lang === 'en';
+const L = (zh, en) => (state.lang === 'en' ? en : zh);
+
+function applyI18n() {
+  document.documentElement.lang = isEn() ? 'en' : 'zh-CN';
+  const lb = $('langBtnText');
+  if (lb) lb.textContent = isEn() ? '中' : 'EN';
+  const setSpan = (sel, zh, en) => { const el = document.querySelector(sel); if (el) el.textContent = L(zh, en); };
+  const setPh = (id, zh, en) => { const el = $(id); if (el) el.placeholder = L(zh, en); };
+  const setTitle = (id, zh, en) => { const el = $(id); if (el) el.title = L(zh, en); };
+
+  setSpan('#newChatBtn span:last-child', '新建对话', 'New Chat');
+  setPh('sessSearch', '搜索会话…', 'Search sessions…');
+  setSpan('#wbBrowserBtn .lbl', '浏览器', 'Browser');
+  setSpan('#wbFilesBtn .lbl', '文件', 'Files');
+  setSpan('#tabBrowser span:last-child', '实时浏览器', 'Live Browser');
+  setSpan('#tabFiles span:last-child', '产物与文件', 'Artifacts & Files');
+  setPh('msgInput', '输入消息，键入 / 呼出指令，运行中可直接排队…', 'Message agent, type / for commands, or queue while running…');
+  setSpan('#stopBtn span:last-child', '停止', 'Stop');
+  setSpan('#queueTitle', '待发队列', 'Queued');
+  setPh('brUrlInput', '输入网址回车跳转…', 'Enter URL and press Enter…');
+  setSpan('.br-url-bar .btn.primary', '前往', 'Go');
+  setSpan('.br-watch-overlay', '点击接管 · WebRTC 实时操控', 'Take Over · WebRTC Live Control');
+  setSpan('#brEmptyHint', '正在加载持久化浏览器画面…', 'Loading persistent browser viewport…');
+  setSpan('#brKbdBtn', '⌨️ 键盘', '⌨️ Keys');
+  setSpan('#brChromeToggleBtn', '🌐 网址', '🌐 URL');
+  setSpan('#brPasteBtn', '📋 粘贴', '📋 Paste');
+  setSpan('#filesUpBtn', '上级', 'Up');
+  setSpan('#fpMdToggle', state.files.mdRendered ? '源码' : '渲染', state.files.mdRendered ? 'Raw' : 'Preview');
+  setPh('cmdkInput', '搜索会话、切换模型、打开工作台或执行快捷指令…', 'Search sessions, models, workbench or commands…');
+  setSpan('#authMask h3 span:last-child', '解锁工作台', 'Unlock Workbench');
+  setSpan('#authMask p', '请输入服务端配置的访问令牌（Console Token）。验证通过后将写入安全 Cookie，30 天内免重复输入。', 'Enter your server Console Token. A secure cookie will keep you signed in for 30 days.');
+  setPh('authTokenInput', '输入访问令牌…', 'Enter Console Token…');
+  setSpan('#authSubmitBtn', '验证并进入', 'Unlock');
+  setSpan('#usageModalTitle', '用量详情', 'Usage Details');
+
+  const fpBack = document.querySelector('#filePreviewBox .file-preview-head button:first-child');
+  if (fpBack) fpBack.innerHTML = `${ico('arrowLeft', 'xs')}${L('返回', 'Back')}`;
+  const fpQuote = $('fpQuoteBtn');
+  if (fpQuote) fpQuote.innerHTML = `${ico('quote', 'xs')}${L('引用', 'Quote')}`;
+
+  setTitle('menuBtn', '会话列表', 'Sessions');
+  setTitle('cmdkBtn', '全局命令面板 (⌘K / Ctrl+K)', 'Command Palette (⌘K / Ctrl+K)');
+  setTitle('wbBrowserBtn', '实时浏览器工作台', 'Live Browser Workbench');
+  setTitle('wbFilesBtn', '产物与文件工作台', 'Artifacts & Files Workbench');
+  setTitle('attachBtn', '上传图片或文件', 'Upload image or file');
+  setTitle('slashBtn', '快捷指令 (/)', 'Slash commands (/)');
+  setTitle('syncModelsBtn', '从 CLI 同步最新可用模型', 'Sync models from CLI');
+  setTitle('notifyBtn', '后台任务完成通知', 'Background completion notifications');
+
+  if (!state.quota) { const qt = $('quotaText'); if (qt) qt.textContent = L('查额度', 'Quota'); }
+  const cp = $('chromePillText');
+  if (cp) cp.textContent = state.browser.connected
+    ? L(`Chrome · ${state.browser.tabs.length} 标签`, `Chrome · ${state.browser.tabs.length} tabs`)
+    : L('Chrome 离线', 'Chrome offline');
+
+  const sendBtn = $('sendBtn');
+  if (sendBtn) {
+    sendBtn.innerHTML = state.running
+      ? `${ico('queue', 'xs')}<span>${L('排队', 'Queue')}</span>`
+      : `${ico('send', 'xs')}<span>${L('发送', 'Send')}</span>`;
+  }
+  if (state.appTitle) {
+    const cleanTitle = isEn() ? state.appTitle.replace(/\s*·\s*掌中智台$/, '') : state.appTitle;
+    document.title = cleanTitle;
+    if ($('brandTitle')) $('brandTitle').textContent = cleanTitle;
+  }
+}
+
+window.toggleLanguage = () => {
+  state.lang = isEn() ? 'zh' : 'en';
+  try { localStorage.setItem('pocket_lang', state.lang); } catch {}
+  applyI18n();
+  renderSessionList();
+  renderMessages(false);
+  renderFilesRootsBar();
+  updateBrowserModeUI();
+  if (state.cmdkOpen) renderCmdkList();
+};
 
 function escHtml(s) {
   return String(s || '')
@@ -1237,9 +1362,9 @@ function formatTokens(n) {
 function formatRelTime(ts) {
   if (!ts) return '';
   const diff = Math.max(0, Math.floor((Date.now() - ts) / 1000));
-  if (diff < 60) return '刚刚';
-  if (diff < 3600) return `${Math.floor(diff / 60)}分钟前`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}小时前`;
+  if (diff < 60) return L('刚刚', 'just now');
+  if (diff < 3600) return L(`${Math.floor(diff / 60)}分钟前`, `${Math.floor(diff / 60)}m ago`);
+  if (diff < 86400) return L(`${Math.floor(diff / 3600)}小时前`, `${Math.floor(diff / 3600)}h ago`);
   const d = new Date(ts);
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
@@ -1385,7 +1510,7 @@ function renderQuotaBar() {
   const txt = $('quotaText');
   if (state.quotaRefreshing && !state.quota) { txt.textContent = '拉取中…'; return; }
   const q = state.quota?.quota;
-  if (!q) { txt.textContent = '查额度'; return; }
+  if (!q) { txt.textContent = L('查额度', 'Quota'); return; }
   const pctOf = (k) => q[k] ? Math.round(Number(q[k].remaining_fraction || 0) * 100) + '%' : '--';
   txt.textContent = `G5h ${pctOf('gemini-5h')} · 周 ${pctOf('gemini-weekly')} · C5h ${pctOf('3p-5h')}` + (state.quotaRefreshing ? ' ↻' : '');
 }
@@ -1629,7 +1754,7 @@ function renderMarkdown(md) {
   });
   html = html.replace(/\x00CODEBLOCK_(\d+)\x00/g, (_, idx) => {
     const b = codeBlocks[Number(idx)];
-    return `<div class="code-wrap"><div class="code-bar"><span>${escHtml(b.lang)}</span><button class="copy-btn" onclick="copyCode(this,'${encodeURIComponent(b.code)}')">复制</button></div><pre><code>${escHtml(b.code)}</code></pre></div>`;
+    return `<div class="code-wrap"><div class="code-bar"><span>${escHtml(b.lang)}</span><button class="copy-btn" onclick="copyCode(this,'${encodeURIComponent(b.code)}')">${L('复制', 'Copy')}</button></div><pre><code>${escHtml(b.code)}</code></pre></div>`;
   });
   return html;
 }
@@ -1690,7 +1815,7 @@ function renderSessionList() {
     .filter((s) => !q || String(s.title || '').toLowerCase().includes(q));
 
   if (!list.length) {
-    box.innerHTML = `<div style="padding:18px;color:var(--muted);font-size:12.5px;text-align:center;">${q ? '无匹配会话' : '暂无历史会话'}</div>`;
+    box.innerHTML = `<div style="padding:18px;color:var(--muted);font-size:12.5px;text-align:center;">${q ? L('无匹配会话', 'No matching sessions') : L('暂无历史会话', 'No sessions yet')}</div>`;
     return;
   }
   box.innerHTML = list.map((s) => {
@@ -1701,17 +1826,17 @@ function renderSessionList() {
         <div class="sess-title-row">
           ${isRun ? '<span class="dot busy" style="width:6px;height:6px;"></span>' : ''}
           ${s.pinned ? `<span style="color:var(--warn);display:inline-flex;">${ico('pin', 'xs')}</span>` : ''}
-          <span class="sess-title">${escHtml(s.title || '新对话')}</span>
+          <span class="sess-title">${escHtml(s.title || L('新对话', 'New Chat'))}</span>
         </div>
         <div class="sess-meta">
           <span>${formatRelTime(s.updatedAt)}</span>
-          ${s.messageCount ? `<span>· ${s.messageCount} 条</span>` : ''}
+          ${s.messageCount ? `<span>· ${s.messageCount} ${L('条', 'msgs')}</span>` : ''}
         </div>
       </div>
       <div class="sess-actions">
-        <button class="sess-act-btn ${s.pinned ? 'pinned' : ''}" data-pin="${escHtml(s.id)}" title="${s.pinned ? '取消置顶' : '置顶'}">${ico('pin', 'xs')}</button>
-        <button class="sess-act-btn" data-ren="${escHtml(s.id)}" title="重命名">${ico('edit', 'xs')}</button>
-        <button class="sess-act-btn del" data-del="${escHtml(s.id)}" title="删除">${ico('trash', 'xs')}</button>
+        <button class="sess-act-btn ${s.pinned ? 'pinned' : ''}" data-pin="${escHtml(s.id)}" title="${s.pinned ? L('取消置顶', 'Unpin') : L('置顶', 'Pin')}">${ico('pin', 'xs')}</button>
+        <button class="sess-act-btn" data-ren="${escHtml(s.id)}" title="${L('重命名', 'Rename')}">${ico('edit', 'xs')}</button>
+        <button class="sess-act-btn del" data-del="${escHtml(s.id)}" title="${L('删除', 'Delete')}">${ico('trash', 'xs')}</button>
       </div>
     </div>`;
   }).join('');
@@ -1786,8 +1911,8 @@ function renderPlanHtml(steps) {
     : (st === 'in_progress' ? '<span class="spin" style="width:11px;height:11px;"></span>' : (st === 'failed' ? ico('close', 'xs') : '<span style="opacity:.45">○</span>'));
   return `<div class="plan-card ${allDone ? 'collapsed' : ''}" onclick="this.classList.toggle('collapsed')">
     <div class="plan-head">
-      <span style="display:inline-flex;align-items:center;gap:6px;">${ico('layers', 'xs')}任务计划 · ${doneCount}/${steps.length} ${allDone ? '已完成' : '进行中'}</span>
-      <span style="font-size:11px;opacity:0.7;">展开/收起</span>
+      <span style="display:inline-flex;align-items:center;gap:6px;">${ico('layers', 'xs')}${L('任务计划', 'Plan')} · ${doneCount}/${steps.length} ${allDone ? L('已完成', 'Done') : L('进行中', 'In Progress')}</span>
+      <span style="font-size:11px;opacity:0.7;">${L('展开/收起', 'Toggle')}</span>
     </div>
     <div class="plan-list">
       ${steps.map((s) => `<div class="plan-step ${escHtml(s.status)}">${iconOf(s.status)}<span>${escHtml(s.title)}</span></div>`).join('')}
@@ -1802,18 +1927,18 @@ function renderToolsCapsuleHtml(msg) {
   const totalDur = tools.reduce((acc, t) => acc + (Number(t.duration) || 0), 0);
   const isOpen = state.expandedCapsules.has(msg.id);
   const liveLabel = activeTool
-    ? `${activeTool.name}: ${activeTool.summary || '运行中…'}`
-    : `${tools.length} 步操作${totalDur > 0 ? ` · ${totalDur.toFixed(1)}s` : ''}`;
+    ? `${activeTool.name}: ${activeTool.summary || L('运行中…', 'running…')}`
+    : `${tools.length} ${L('步操作', 'steps')}${totalDur > 0 ? ` · ${totalDur.toFixed(1)}s` : ''}`;
 
   const cardsHtml = tools.map((t) => {
     const icon = t.state === 'ACTIVE' ? '<span class="spin"></span>' : (t.state === 'ERROR' ? ico('close', 'xs') : ico('check', 'xs'));
-    const dur = t.duration != null ? `${t.duration}s` : (t.state === 'ACTIVE' ? '运行中…' : '');
+    const dur = t.duration != null ? `${t.duration}s` : (t.state === 'ACTIVE' ? L('运行中…', 'running…') : '');
     const fileChip = t.filePath
-      ? `<button class="tool-file-btn" onclick="event.stopPropagation();openAbsFileInWorkbench('${encodeURIComponent(t.filePath)}')">${ico('file', 'xs')}预览</button>`
+      ? `<button class="tool-file-btn" onclick="event.stopPropagation();openAbsFileInWorkbench('${encodeURIComponent(t.filePath)}')">${ico('file', 'xs')}${L('预览', 'View')}</button>`
       : '';
     const out = t.outputPreview
       ? `<div class="tool-out-wrap">
-           <div class="tool-out-bar"><span>输出预览</span><button class="copy-btn" onclick="event.stopPropagation();copyCode(this,'${encodeURIComponent(t.outputPreview)}')">复制</button></div>
+           <div class="tool-out-bar"><span>${L('输出预览', 'Output')}</span><button class="copy-btn" onclick="event.stopPropagation();copyCode(this,'${encodeURIComponent(t.outputPreview)}')">${L('复制', 'Copy')}</button></div>
            <div class="tool-out">${escHtml(t.outputPreview)}</div>
          </div>`
       : '';
@@ -1832,7 +1957,7 @@ function renderToolsCapsuleHtml(msg) {
   return `<div class="exec-capsule ${isOpen ? 'open' : ''}" id="cap-${msg.id}">
     <div class="exec-head" onclick="toggleCapsule('${msg.id}')">
       ${activeTool ? '<span class="spin"></span>' : ico('terminal', 'xs')}
-      <span class="exec-title">执行轨迹</span>
+      <span class="exec-title">${L('执行轨迹', 'Trace')}</span>
       <span class="exec-live">${escHtml(liveLabel)}</span>
       <span style="font-size:10.5px;">${isOpen ? '▲' : '▼'}</span>
     </div>
@@ -1855,12 +1980,12 @@ function renderMessages(scrollBottom = true) {
     const chips = (state.slashCommands || []).filter((c) => c.prompt).slice(0, 5);
     box.innerHTML = `<div class="empty-guide">
       <div class="empty-orb">${ico('sparkles')}</div>
-      <h2>${escHtml(state.appTitle)}</h2>
-      <p>零依赖移动端 & 桌面端 AI 工程工作台。支持运行中排队、<code>/</code> 快捷指令、<code>⌘K</code> 全局命令面板、Chrome 实时浏览器与文件产物预览。</p>
+      <h2>${escHtml(isEn() ? state.appTitle.replace(/\s*·\s*掌中智台$/, '') : state.appTitle)}</h2>
+      <p>${L('零依赖移动端 & 桌面端 AI 工程工作台。支持运行中排队、<code>/</code> 快捷指令、<code>⌘K</code> 全局命令面板、Chrome 实时浏览器与文件产物预览。', 'Zero-dependency mobile & desktop AI coding workbench. Queue prompts while running, use <code>/</code> slash commands, <code>⌘K</code> palette, live WebRTC browser takeover & workspace preview.')}</p>
       <div class="quick-chips">
         ${chips.map((c) => `<span class="chip" onclick="quickAsk('${encodeURIComponent(c.prompt)}')">${ico('terminal', 'xs')}<span>${escHtml(c.cmd)} ${escHtml(c.label)}</span></span>`).join('')}
-        <span class="chip" onclick="openWorkbench('browser')">${ico('globe', 'xs')}<span>实时浏览器</span></span>
-        <span class="chip" onclick="openWorkbench('files')">${ico('folder', 'xs')}<span>工作区文件</span></span>
+        <span class="chip" onclick="openWorkbench('browser')">${ico('globe', 'xs')}<span>${L('实时浏览器', 'Live Browser')}</span></span>
+        <span class="chip" onclick="openWorkbench('files')">${ico('folder', 'xs')}<span>${L('工作区文件', 'Workspace Files')}</span></span>
       </div>
     </div>`;
     updateScrollFab();
@@ -1874,8 +1999,8 @@ function renderMessages(scrollBottom = true) {
       return `<div class="msg-row user" id="row-${m.id}">
         <div class="user-bubble">${renderAttachmentsHtml(m.attachments)}${escHtml(m.text || '')}</div>
         <div class="user-act-bar">
-          <button class="msg-mini-btn" onclick="copyMsgById('${m.id}')">${ico('copy', 'xs')}复制</button>
-          <button class="msg-mini-btn" onclick="editResendMsg('${m.id}')">${ico('edit', 'xs')}编辑重发</button>
+          <button class="msg-mini-btn" onclick="copyMsgById('${m.id}')">${ico('copy', 'xs')}${L('复制', 'Copy')}</button>
+          <button class="msg-mini-btn" onclick="editResendMsg('${m.id}')">${ico('edit', 'xs')}${L('编辑重发', 'Edit')}</button>
         </div>
       </div>`;
     }
@@ -1900,9 +2025,9 @@ function renderMessages(scrollBottom = true) {
           <div id="body-${m.id}">${bodyHtml}</div>
           <div class="msg-foot">
             <div class="msg-act-bar">
-              ${m.text ? `<button class="msg-mini-btn" onclick="copyMsgById('${m.id}')">${ico('copy', 'xs')}复制原文</button>` : ''}
-              ${prevUser && m.status !== 'running' ? `<button class="msg-mini-btn" onclick="resendUserMsg('${prevUser.id}')">${ico('refresh', 'xs')}重试</button>` : ''}
-              ${touchedCount ? `<button class="msg-mini-btn" onclick="openWorkbench('files','session')">${ico('folder', 'xs')}涉及文件 (${touchedCount})</button>` : ''}
+              ${m.text ? `<button class="msg-mini-btn" onclick="copyMsgById('${m.id}')">${ico('copy', 'xs')}${L('复制原文', 'Copy')}</button>` : ''}
+              ${prevUser && m.status !== 'running' ? `<button class="msg-mini-btn" onclick="resendUserMsg('${prevUser.id}')">${ico('refresh', 'xs')}${L('重试', 'Retry')}</button>` : ''}
+              ${touchedCount ? `<button class="msg-mini-btn" onclick="openWorkbench('files','session')">${ico('folder', 'xs')}${L('涉及文件', 'Files')} (${touchedCount})</button>` : ''}
             </div>
           </div>
         </div>
@@ -1956,16 +2081,17 @@ function buildCmdkItems(query) {
     }
   };
 
-  pushIf('工作台与操作', '新建对话', '开启空白会话', 'plus', () => createNewChat());
-  pushIf('工作台与操作', '打开实时浏览器', 'Chrome CDP 画面与点击', 'globe', () => openWorkbench('browser'));
-  pushIf('工作台与操作', '打开产物与文件浏览器', '本会话文件与工作区', 'folder', () => openWorkbench('files'));
-  pushIf('工作台与操作', '压缩当前上下文', '提炼摘要并接管新会话', 'layers', () => window.runCompact());
-  pushIf('工作台与操作', '从 CLI 同步最新模型', '执行 agy models 刷新', 'refresh', () => window.syncLiveModels());
-  pushIf('工作台与操作', '查看与刷新账号额度', 'Gemini / Claude 实时配额', 'zap', () => openQuotaModal());
-  pushIf('工作台与操作', state.notifyEnabled ? '关闭后台任务完成提醒' : '开启后台任务完成提醒', '切换桌面通知', 'bell', () => toggleNotify());
+  pushIf(L('工作台与操作', 'Workbench & Actions'), L('新建对话', 'New Chat'), L('开启空白会话', 'Start a fresh session'), 'plus', () => createNewChat());
+  pushIf(L('工作台与操作', 'Workbench & Actions'), L('打开实时浏览器', 'Open Live Browser'), L('Chrome CDP 画面与点击', 'WebRTC / CDP remote control'), 'globe', () => openWorkbench('browser'));
+  pushIf(L('工作台与操作', 'Workbench & Actions'), L('打开产物与文件浏览器', 'Open Files & Artifacts'), L('本会话文件与工作区', 'Session artifacts & workspace'), 'folder', () => openWorkbench('files'));
+  pushIf(L('工作台与操作', 'Workbench & Actions'), L('压缩当前上下文', 'Compact Context'), L('提炼摘要并接管新会话', 'Summarize & start clean session'), 'layers', () => window.runCompact());
+  pushIf(L('工作台与操作', 'Workbench & Actions'), L('从 CLI 同步最新模型', 'Sync Models from CLI'), L('刷新当前适配器模型列表', 'Refresh available CLI models'), 'refresh', () => window.syncLiveModels());
+  pushIf(L('工作台与操作', 'Workbench & Actions'), L('查看与刷新账号额度', 'View Account Quota'), L('查看实时配额', 'Check remaining quota'), 'zap', () => openQuotaModal());
+  pushIf(L('工作台与操作', 'Workbench & Actions'), L('切换界面语言 (中 / EN)', 'Switch Language (EN / 中文)'), L('当前：简体中文', 'Current: English'), 'globe', () => toggleLanguage());
+  pushIf(L('工作台与操作', 'Workbench & Actions'), state.notifyEnabled ? L('关闭后台任务完成提醒', 'Disable Notifications') : L('开启后台任务完成提醒', 'Enable Notifications'), L('切换桌面通知', 'Toggle completion alerts'), 'bell', () => toggleNotify());
 
   for (const c of state.slashCommands || []) {
-    pushIf('快捷指令', `${c.cmd} · ${c.label}`, c.desc || '', 'terminal', () => {
+    pushIf(L('快捷指令', 'Slash Commands'), `${c.cmd} · ${c.label}`, c.desc || '', 'terminal', () => {
       if (c.action === 'compact') window.runCompact();
       else if (c.action === 'open_browser') openWorkbench('browser');
       else if (c.action === 'open_files') openWorkbench('files');
@@ -1974,14 +2100,14 @@ function buildCmdkItems(query) {
   }
 
   for (const s of state.sessions.slice(0, 20)) {
-    pushIf('切换会话', s.title || '新对话', formatRelTime(s.updatedAt), s.pinned ? 'pin' : 'quote', () => loadSession(s.id));
+    pushIf(L('切换会话', 'Sessions'), s.title || L('新对话', 'New Chat'), formatRelTime(s.updatedAt), s.pinned ? 'pin' : 'quote', () => loadSession(s.id));
   }
 
   for (const m of state.models) {
-    pushIf('切换模型', m.label, m.id, 'sparkles', async () => {
+    pushIf(L('切换模型', 'Switch Model'), m.label, m.id, 'sparkles', async () => {
       $('modelSelect').value = m.id;
       $('modelSelect').dispatchEvent(new Event('change'));
-      showToast(`已切换模型：${m.label}`, 1800);
+      showToast(L(`已切换模型：${m.label}`, `Model switched: ${m.label}`), 1800);
     });
   }
   return items.slice(0, 40);
@@ -2239,10 +2365,10 @@ function setRunningUI(running, runSessionId = '') {
   $('stopBtn').style.display = running ? 'inline-flex' : 'none';
   const btn = $('sendBtn');
   if (running) {
-    btn.innerHTML = `${ico('queue', 'xs')}<span>排队</span>`;
+    btn.innerHTML = `${ico('queue', 'xs')}<span>${L('排队', 'Queue')}</span>`;
     btn.classList.add('queue');
   } else {
-    btn.innerHTML = `${ico('send', 'xs')}<span>发送</span>`;
+    btn.innerHTML = `${ico('send', 'xs')}<span>${L('发送', 'Send')}</span>`;
     btn.classList.remove('queue');
   }
   updateSendButtons();
@@ -2576,35 +2702,58 @@ function updateBrowserModeUI() {
   autoBtn.style.display = live ? 'none' : 'inline-flex';
   qualBtn.style.display = live ? 'inline-flex' : 'none';
   $('brKbdBtn').style.display = live ? 'inline-flex' : 'none';
+  $('brTouchModeBtn').style.display = live ? 'inline-flex' : 'none';
+  $('brZoomBtn').style.display = live ? 'inline-flex' : 'none';
+  $('brChromeToggleBtn').style.display = (live && state.wbFull && window.innerWidth <= 860) ? 'inline-flex' : 'none';
   $('brPasteBtn').style.display = live ? 'inline-flex' : 'none';
   $('brGrabBtn').style.display = live ? 'none' : 'inline-flex';
-  autoBtn.textContent = state.browser.autoSec > 0 ? `刷新:${state.browser.autoSec}s` : '刷新:手动';
-  qualBtn.textContent = state.browser.hd ? '画质:高清' : '画质:流畅';
+  const tBtn = $('brTouchModeBtn');
+  if (tBtn) {
+    tBtn.textContent = state.browser.touchDragMode ? L('✋ 拖拽:锁定', '✋ Drag:Locked') : L('✋ 智能拖拽', '✋ Smart Drag');
+    tBtn.classList.toggle('primary', state.browser.touchDragMode);
+  }
+  const zBtn = $('brZoomBtn');
+  if (zBtn) {
+    zBtn.textContent = `🔍 ${state.browser.zoom}x`;
+    zBtn.classList.toggle('primary', state.browser.zoom > 1);
+  }
+  const wbEl = $('workbench');
+  if (wbEl) {
+    wbEl.classList.toggle('mobile-immersive', Boolean(live && state.wbFull && window.innerWidth <= 860));
+    wbEl.classList.toggle('show-chrome', Boolean(state.browser.mobileChromeOpen));
+  }
+  const stg = $('brStage');
+  if (stg) {
+    stg.classList.toggle('zoomed', state.browser.zoom > 1);
+    stg.style.setProperty('--br-zoom', String(state.browser.zoom || 1));
+  }
+  autoBtn.textContent = state.browser.autoSec > 0 ? L(`刷新:${state.browser.autoSec}s`, `Poll:${state.browser.autoSec}s`) : L('刷新:手动', 'Poll:Manual');
+  qualBtn.textContent = state.browser.hd ? L('画质:高清', 'Quality:HD') : L('画质:流畅', 'Quality:Fast');
   if (live) {
     const modeLabel = state.browser.takeoverMode === 'webrtc'
-      ? 'WebRTC 实时视频'
+      ? L('WebRTC 实时视频', 'WebRTC Live')
       : (state.browser.takeoverMode === 'mse'
-        ? 'H.264 视频流'
+        ? L('H.264 视频流', 'H.264 Stream')
         : (state.browser.takeoverMode === 'cdp'
-          ? (state.browser.fps > 0 ? `CDP ${state.browser.fps} FPS` : 'CDP 实时流')
-          : '正在建立视频流…'));
-    txt.textContent = `实时接管 · ${modeLabel}`;
-    btn.textContent = '结束接管';
+          ? (state.browser.fps > 0 ? `CDP ${state.browser.fps} FPS` : L('CDP 实时流', 'CDP Stream'))
+          : L('正在建立视频流…', 'Connecting…')));
+    txt.textContent = `${L('实时接管', 'Live Takeover')} · ${modeLabel}`;
+    btn.textContent = L('结束接管', 'Release');
     btn.classList.remove('primary');
     btn.style.background = 'rgba(248, 90, 106, 0.2)';
     btn.style.borderColor = 'rgba(248, 90, 106, 0.5)';
     btn.style.color = '#ff98a3';
-    tip.textContent = '点击画面任意输入框直接键盘打字（支持中文 IME 与 Cmd/Ctrl+A/V）；手机点画面或「⌨️ 键盘」唤起输入法。';
+    tip.textContent = L('点击画面任意输入框直接键盘打字（支持中文 IME 与 Cmd/Ctrl+A/V）；手机点画面或「⌨️ 键盘」唤起输入法。', 'Click anywhere to type directly (supports CJK IME & Cmd/Ctrl+A/V). On mobile, swipe horizontally to drag sliders or tap Keys.');
   } else {
     txt.textContent = state.browser.autoSec > 0
-      ? `观望模式 · 每 ${state.browser.autoSec}s 定时刷新`
-      : '观望模式 · 手动抓帧';
-    btn.textContent = '接管操控';
+      ? L(`观望模式 · 每 ${state.browser.autoSec}s 定时刷新`, `Watch Mode · every ${state.browser.autoSec}s`)
+      : L('观望模式 · 手动抓帧', 'Watch Mode · Manual');
+    btn.textContent = L('接管操控', 'Take Over');
     btn.classList.add('primary');
     btn.style.background = '';
     btn.style.borderColor = '';
     btn.style.color = '';
-    tip.textContent = '当前为只读观望模式（0 视频编码消耗），需要手动登录或操作网页时点「接管操控」。';
+    tip.textContent = L('当前为只读观望模式（0 视频编码消耗），需要手动登录或操作网页时点「接管操控」。', 'Read-only Watch Mode (0% encoder CPU). Click Take Over for real-time WebRTC control.');
   }
 }
 
@@ -2613,6 +2762,43 @@ window.cycleBrowserQuality = () => {
   updateBrowserModeUI();
   if (state.browser.takeover) startBrowserTakeover();
 };
+
+window.toggleBrowserTouchMode = () => {
+  state.browser.touchDragMode = !state.browser.touchDragMode;
+  updateBrowserModeUI();
+  showToast(state.browser.touchDragMode
+    ? '已锁定单指拖拽（适合滑块验证/拖动，双指滑动可滚动）'
+    : '智能模式（横向拖动=鼠标拖拽，竖向滑动=页面滚动）', 2200);
+};
+
+window.cycleBrowserZoom = () => {
+  const levels = [1, 1.75, 2.4];
+  const idx = levels.indexOf(state.browser.zoom);
+  state.browser.zoom = levels[(idx + 1) % levels.length];
+  updateBrowserModeUI();
+};
+
+window.toggleMobileBrowserChrome = () => {
+  state.browser.mobileChromeOpen = !state.browser.mobileChromeOpen;
+  updateBrowserModeUI();
+};
+
+function syncMobileFullscreenViewport() {
+  const wb = $('workbench');
+  if (!wb) return;
+  if (state.wbFull && window.innerWidth <= 860 && window.visualViewport) {
+    wb.style.height = `${Math.round(window.visualViewport.height)}px`;
+    wb.style.top = `${Math.round(window.visualViewport.offsetTop || 0)}px`;
+  } else {
+    wb.style.height = '';
+    wb.style.top = '';
+  }
+}
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', syncMobileFullscreenViewport);
+  window.visualViewport.addEventListener('scroll', syncMobileFullscreenViewport);
+}
+window.addEventListener('resize', () => { syncMobileFullscreenViewport(); updateBrowserModeUI(); });
 
 window.focusRemoteKeyboard = () => {
   if (!state.browser.takeover) return;
@@ -2973,6 +3159,9 @@ window.stopBrowserTakeover = (resumeWatch = true) => {
     $('workbench').classList.remove('fullscreen');
     renderWbFullBtn();
   }
+  state.browser.zoom = 1;
+  state.browser.mobileChromeOpen = false;
+  syncMobileFullscreenViewport();
   updateBrowserModeUI();
   if (wasLive && resumeWatch && state.wbOpen && state.wbTab === 'browser') {
     refreshBrowserShot(true);
@@ -3098,41 +3287,122 @@ function getKeyModifiers(e) {
     sendFastBrowserInput({ type: 'wheel', x: pos.x, y: pos.y, deltaX: e.deltaX, deltaY: e.deltaY, modifiers: getKeyModifiers(e) }, false);
   }, { passive: false });
 
-  // Mobile touch: tap = click + raise native soft keyboard, swipe = remote scroll
-  wrap.addEventListener('touchstart', (e) => {
-    if (!state.browser.takeover || e.touches.length !== 1) return;
-    touchStartY = e.touches[0].clientY;
-    touchMoved = false;
-  }, { passive: true });
+  // Mobile touch:
+  // - 2-finger vertical drag: remote wheel scroll
+  // - 1-finger in locked drag mode (or horizontal swipe in smart mode): full mousedown -> mousemove(buttons=1) -> mouseup (supports sliders/captchas!)
+  // - 1-finger vertical swipe in smart mode: remote scroll (or native pan when zoomed > 1x)
+  // - 1-finger clean tap: click + focus remote keyboard
+  let tStartX = 0, tStartY = 0, tLastX = 0, tLastY = 0;
+  let tGesture = null; // null | 'drag' | 'scroll' | 'twofinger'
+  let tDragActive = false;
+  let tLastMoveTs = 0;
+  let twoFingerY = null;
 
-  wrap.addEventListener('touchmove', (e) => {
-    if (!state.browser.takeover || e.touches.length !== 1 || touchStartY === null) return;
-    const dy = touchStartY - e.touches[0].clientY;
-    if (Math.abs(dy) > 12) {
-      touchMoved = true;
-      touchStartY = e.touches[0].clientY;
-      const pos = getCanvasRemoteCoords(e.touches[0].clientX, e.touches[0].clientY) || { x: 720, y: 450 };
-      sendFastBrowserInput({ type: 'wheel', x: pos.x, y: pos.y, deltaX: 0, deltaY: Math.round(dy * 2.2) }, false);
+  wrap.addEventListener('touchstart', (e) => {
+    if (!state.browser.takeover) return;
+    if (e.touches.length === 2) {
+      if (tDragActive) {
+        const endPos = getCanvasRemoteCoords(tLastX, tLastY);
+        if (endPos) sendFastBrowserInput({ type: 'mouseup', x: endPos.x, y: endPos.y, button: 'left', clickCount: 1 }, true);
+        tDragActive = false;
+      }
+      tGesture = 'twofinger';
+      twoFingerY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+      return;
+    }
+    if (e.touches.length !== 1) return;
+    const t = e.touches[0];
+    tStartX = tLastX = t.clientX;
+    tStartY = tLastY = t.clientY;
+    tGesture = null;
+    tDragActive = false;
+    if (state.browser.touchDragMode) {
+      const pos = getCanvasRemoteCoords(t.clientX, t.clientY);
+      if (pos) {
+        tGesture = 'drag';
+        tDragActive = true;
+        sendFastBrowserInput({ type: 'mousedown', x: pos.x, y: pos.y, button: 'left', clickCount: 1, buttons: 1 }, true);
+      }
     }
   }, { passive: true });
 
-  wrap.addEventListener('touchend', (e) => {
+  wrap.addEventListener('touchmove', (e) => {
     if (!state.browser.takeover) return;
-    if (!touchMoved && e.changedTouches.length === 1) {
-      const t = e.changedTouches[0];
+    if (e.touches.length === 2 && twoFingerY !== null) {
+      e.preventDefault();
+      const midY = (e.touches[0].clientY + e.touches[1].clientY) / 2;
+      const midX = (e.touches[0].clientX + e.touches[1].clientX) / 2;
+      const dy = twoFingerY - midY;
+      if (Math.abs(dy) > 4) {
+        twoFingerY = midY;
+        const pos = getCanvasRemoteCoords(midX, midY) || { x: 640, y: 400 };
+        sendFastBrowserInput({ type: 'wheel', x: pos.x, y: pos.y, deltaX: 0, deltaY: Math.round(dy * 2.4) }, false);
+      }
+      return;
+    }
+    if (e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const totalDx = t.clientX - tStartX;
+    const totalDy = t.clientY - tStartY;
+    if (tGesture === null && Math.hypot(totalDx, totalDy) > 7) {
+      // Auto-detect horizontal swipe (e.g. slider/captcha) as real mouse drag!
+      if (Math.abs(totalDx) >= Math.abs(totalDy) * 1.15) {
+        const startPos = getCanvasRemoteCoords(tStartX, tStartY);
+        if (startPos) {
+          tGesture = 'drag';
+          tDragActive = true;
+          sendFastBrowserInput({ type: 'mousedown', x: startPos.x, y: startPos.y, button: 'left', clickCount: 1, buttons: 1 }, true);
+        }
+      } else {
+        tGesture = 'scroll';
+      }
+    }
+    if (tGesture === 'drag') {
+      e.preventDefault();
+      const now = Date.now();
+      if (now - tLastMoveTs >= 20) {
+        tLastMoveTs = now;
+        const pos = getCanvasRemoteCoords(t.clientX, t.clientY);
+        if (pos) sendFastBrowserInput({ type: 'mousemove', x: pos.x, y: pos.y, buttons: 1 }, false);
+      }
+      tLastX = t.clientX; tLastY = t.clientY;
+    } else if (tGesture === 'scroll') {
+      if (state.browser.zoom <= 1) {
+        e.preventDefault();
+        const dy = tLastY - t.clientY;
+        if (Math.abs(dy) > 6) {
+          tLastY = t.clientY;
+          const pos = getCanvasRemoteCoords(t.clientX, t.clientY) || { x: 640, y: 400 };
+          sendFastBrowserInput({ type: 'wheel', x: pos.x, y: pos.y, deltaX: 0, deltaY: Math.round(dy * 2.2) }, false);
+        }
+      }
+    }
+  }, { passive: false });
+
+  const finishTouch = (e) => {
+    if (!state.browser.takeover) return;
+    const t = e.changedTouches && e.changedTouches[0];
+    if (tDragActive) {
+      const pos = getCanvasRemoteCoords(t ? t.clientX : tLastX, t ? t.clientY : tLastY);
+      if (pos) sendFastBrowserInput({ type: 'mouseup', x: pos.x, y: pos.y, button: 'left', clickCount: 1 }, true);
+      tDragActive = false;
+    } else if (tGesture === null && t) {
       const pos = getCanvasRemoteCoords(t.clientX, t.clientY);
       if (pos) {
         const rip = document.createElement('div');
         rip.className = 'click-ripple'; rip.style.left = `${pos.localX}px`; rip.style.top = `${pos.localY}px`;
         wrap.appendChild(rip); setTimeout(() => rip.remove(), 420);
         sendFastBrowserInput({ type: 'click', x: pos.x, y: pos.y, button: 'left', clickCount: 1 }, true);
-        // Focus hidden proxy textarea inside user gesture so iOS/Android raises system keyboard directly!
-        focusRemoteKeyboard();
+        if (!state.browser.touchDragMode) focusRemoteKeyboard();
       }
     }
-    touchStartY = null;
-    touchMoved = false;
-  });
+    if (!e.touches || e.touches.length === 0) {
+      tGesture = null;
+      twoFingerY = null;
+    }
+  };
+  wrap.addEventListener('touchend', finishTouch);
+  wrap.addEventListener('touchcancel', finishTouch);
 
   // Hidden proxy textarea: handles desktop IME, English typing, mobile keyboard, autofill & paste!
   hiddenInput.addEventListener('compositionstart', () => { remoteImeComposing = true; });
@@ -3299,7 +3569,7 @@ window.openBrowserLightbox = () => { if (state.browser.shotBase64) previewImg(`d
 
 // --- Files & Artifacts ---
 function renderFilesRootsBar() {
-  const roots = [{ id: 'session', label: '本会话' }, ...(state.fileRoots || [])];
+  const roots = [{ id: 'session', label: L('本会话', 'Session') }, ...(state.fileRoots || [])];
   $('filesRootsBar').innerHTML = roots.map((r) => `
     <button class="root-pill ${state.files.root === r.id ? 'active' : ''}" onclick="selectFileRoot('${escHtml(r.id)}')">${escHtml(r.label)}</button>
   `).join('');
@@ -3488,6 +3758,7 @@ document.addEventListener('visibilitychange', () => {
 
 async function initApp(preferId) {
   hydrateStaticIcons();
+  applyI18n();
   renderWbFullBtn();
   loadNotifyPref();
   try {
@@ -3501,8 +3772,7 @@ async function initApp(preferId) {
   if (!d.ok) return;
 
   state.appTitle = d.appTitle || 'PocketAgent';
-  $('brandTitle').textContent = state.appTitle;
-  document.title = state.appTitle;
+  applyI18n();
   state.models = d.models || [];
   state.sessions = d.sessions || [];
   state.queue = d.queue || [];

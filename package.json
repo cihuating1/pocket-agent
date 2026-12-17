@@ -1,6 +1,6 @@
 {
   "name": "pocket-agent",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "PocketAgent (掌中智台) — Zero-dependency, mobile-first cloud workbench for Claude Code, Codex, Antigravity & Gemini CLIs with on-demand WebRTC/H.264 live browser takeover.",
   "type": "module",
   "main": "server.mjs",
