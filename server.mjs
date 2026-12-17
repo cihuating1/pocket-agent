@@ -581,15 +581,17 @@ function buildInputCdpCommands(body) {
   if (type === 'keydown' || type === 'keyup') {
     const key = String(body.key || '');
     const code = String(body.code || '');
+    let effMods = modifiers;
+    if ((effMods & 4) && ['a', 'c', 'x', 'z', 'y', 'v'].includes(key.toLowerCase())) effMods = (effMods & ~4) | 2;
     let vk = Number(body.keyCode || 0) || KEY_CODE_MAP[key] || 0;
     if (!vk && key.length === 1) vk = key.toUpperCase().charCodeAt(0);
     if (type === 'keydown') {
-      if (key.length === 1 && !(modifiers & 2) && !(modifiers & 4) && !(modifiers & 1)) return [{ method: 'Input.insertText', params: { text: key } }];
-      const cmds = [{ method: 'Input.dispatchKeyEvent', params: { type: 'rawKeyDown', key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers } }];
-      if (key === 'Enter') cmds.push({ method: 'Input.dispatchKeyEvent', params: { type: 'char', text: '\r', unmodifiedText: '\r', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers } });
+      if (key.length === 1 && !(effMods & 2) && !(effMods & 4) && !(effMods & 1)) return [{ method: 'Input.insertText', params: { text: key } }];
+      const cmds = [{ method: 'Input.dispatchKeyEvent', params: { type: 'rawKeyDown', key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers: effMods } }];
+      if (key === 'Enter') cmds.push({ method: 'Input.dispatchKeyEvent', params: { type: 'char', text: '\r', unmodifiedText: '\r', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers: effMods } });
       return cmds;
     }
-    return [{ method: 'Input.dispatchKeyEvent', params: { type: 'keyUp', key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers } }];
+    return [{ method: 'Input.dispatchKeyEvent', params: { type: 'keyUp', key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers: effMods } }];
   }
   return [];
 }
@@ -1057,7 +1059,9 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET' && pathname === '/api/browser/stream') {
       const reqTargetId = urlObj.searchParams.get('targetId') || '';
-      const quality = Math.max(35, Math.min(88, Number(urlObj.searchParams.get('quality') || 64)));
+      const quality = Math.max(35, Math.min(88, Number(urlObj.searchParams.get('quality') || 52)));
+      const maxWidth = quality <= 55 ? 1080 : (quality <= 70 ? 1280 : 1440);
+      const maxHeight = quality <= 55 ? 720 : (quality <= 70 ? 860 : 960);
       let resolved;
       try { resolved = await resolveBrowserTarget(reqTargetId); }
       catch (err) { sendJson(res, 502, { ok: false, error: String(err?.message || err) }); return; }
@@ -1067,8 +1071,26 @@ const server = http.createServer(async (req, res) => {
       const streamId = 'br_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex');
       const ws = new WebSocket(target.wsUrl);
       let cdpId = 1; let closed = false; let metaReqId = -1; let initShotId = -1;
+      let lastFrameSentAt = 0; let pendingFrame = null; let flushTimer = null;
       let lastMeta = { title: target.title, url: target.url, width: 1440, height: 900, scrollY: 0, scrollHeight: 900 };
       const sendSse = (obj) => { if (!closed) try { res.write(`data: ${JSON.stringify(obj)}\n\n`); } catch { cleanup(); } };
+      const flushLatestFrame = () => {
+        flushTimer = null;
+        if (closed || !pendingFrame) return;
+        if (res.writableLength > 98304) { flushTimer = setTimeout(flushLatestFrame, 60); return; }
+        const f = pendingFrame; pendingFrame = null; lastFrameSentAt = Date.now(); sendSse(f);
+      };
+      const pushFrameZeroLag = (data) => {
+        const now = Date.now();
+        const frameObj = { type: 'frame', data, meta: lastMeta, ts: now };
+        if (res.writableLength > 65536 || (now - lastFrameSentAt) < 55) {
+          pendingFrame = frameObj;
+          if (!flushTimer) flushTimer = setTimeout(flushLatestFrame, 60);
+          return;
+        }
+        pendingFrame = null; if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+        lastFrameSentAt = now; sendSse(frameObj);
+      };
       const sendCdp = (method, params = {}) => { if (closed || ws.readyState !== WebSocket.OPEN) return -1; const id = cdpId++; try { ws.send(JSON.stringify({ id, method, params })); return id; } catch { return -1; } };
       const requestMeta = () => {
         const expr = `JSON.stringify({title:document.title||'',url:location.href||'',width:window.innerWidth||1440,height:window.innerHeight||900,scrollY:Math.round(window.scrollY||0),scrollHeight:Math.round(document.documentElement?.scrollHeight||900)})`;
@@ -1077,6 +1099,7 @@ const server = http.createServer(async (req, res) => {
       const cleanup = () => {
         if (closed) return; closed = true;
         clearInterval(metaTimer); clearInterval(pingTimer);
+        if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
         liveTakeovers.delete(streamId);
         try { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ id: cdpId++, method: 'Page.stopScreencast', params: {} })); ws.close(); } catch {}
         try { res.end(); } catch {}
@@ -1091,7 +1114,7 @@ const server = http.createServer(async (req, res) => {
       ws.addEventListener('open', () => {
         sendCdp('Page.enable'); requestMeta();
         initShotId = sendCdp('Page.captureScreenshot', { format: 'jpeg', quality });
-        sendCdp('Page.startScreencast', { format: 'jpeg', quality, maxWidth: 1280, maxHeight: 860, everyNthFrame: 1 });
+        sendCdp('Page.startScreencast', { format: 'jpeg', quality, maxWidth, maxHeight, everyNthFrame: 1 });
         sendSse({ type: 'ready', streamId, targetId: target.id, tabs: pages.map(({ id, title, url }) => ({ id, title, url })) });
       });
       ws.addEventListener('message', (ev) => {
@@ -1105,11 +1128,11 @@ const server = http.createServer(async (req, res) => {
             if (p.metadata.deviceHeight) lastMeta.height = Math.round(p.metadata.deviceHeight);
             if (typeof p.metadata.scrollOffsetY === 'number') lastMeta.scrollY = Math.round(p.metadata.scrollOffsetY);
           }
-          sendSse({ type: 'frame', data: p.data, meta: lastMeta, ts: Date.now() });
+          pushFrameZeroLag(p.data);
           return;
         }
         if (msg.method === 'Page.frameNavigated' || msg.method === 'Page.navigatedWithinDocument') { requestMeta(); return; }
-        if (msg.id === initShotId && msg.result?.data) { sendSse({ type: 'frame', data: msg.result.data, meta: lastMeta, ts: Date.now() }); return; }
+        if (msg.id === initShotId && msg.result?.data) { pushFrameZeroLag(msg.result.data); return; }
         if (msg.id === metaReqId && msg.result?.result?.value) {
           try { lastMeta = { ...lastMeta, ...JSON.parse(msg.result.result.value) }; sendSse({ type: 'meta', meta: lastMeta }); } catch {}
         }
@@ -1121,18 +1144,22 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'POST' && pathname === '/api/browser/input') {
       const body = await readJsonBody(req);
-      const cmds = buildInputCdpCommands(body);
+      const events = Array.isArray(body.events) ? body.events : [body];
+      const cmds = [];
+      for (const ev of events.slice(0, 40)) {
+        for (const c of buildInputCdpCommands(ev)) cmds.push(c);
+      }
       if (!cmds.length) { sendJson(res, 400, { ok: false, error: 'Invalid input event' }); return; }
       const session = body.streamId ? liveTakeovers.get(String(body.streamId)) : null;
       if (session && session.ws.readyState === WebSocket.OPEN) {
         for (const c of cmds) session.sendCdp(c.method, c.params);
-        sendJson(res, 200, { ok: true, fast: true });
+        sendJson(res, 200, { ok: true, fast: true, count: cmds.length });
         return;
       }
       try {
         const { target } = await resolveBrowserTarget(body.targetId);
         await cdpRunBatch(target.wsUrl, cmds, 6000);
-        sendJson(res, 200, { ok: true, fast: false });
+        sendJson(res, 200, { ok: true, fast: false, count: cmds.length });
       } catch (err) { sendJson(res, 502, { ok: false, error: String(err?.message || err) }); }
       return;
     }

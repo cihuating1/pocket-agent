@@ -670,6 +670,11 @@ svg.ico.xs { width: 12.5px; height: 12.5px; }
 }
 .br-watch-overlay:hover { border-color: var(--acc); background: rgba(21, 27, 38, 0.92); }
 .br-canvas-wrap.live .br-watch-overlay { display: none; }
+.br-hidden-input {
+  position: fixed; left: -9999px; top: 0; width: 2px; height: 2px;
+  opacity: 0; border: none; padding: 0; margin: 0; font-size: 16px;
+  pointer-events: none; resize: none;
+}
 .click-ripple {
   position: absolute; width: 22px; height: 22px; border-radius: 50%;
   border: 2px solid var(--acc); background: rgba(94,139,255,0.32);
@@ -978,6 +983,7 @@ svg.ico.xs { width: 12.5px; height: 12.5px; }
         </div>
         <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
           <button class="btn sm" id="brAutoBtn" onclick="cycleBrowserAuto()" title="切换观望刷新频率">刷新:3s</button>
+          <button class="btn sm" id="brQualBtn" onclick="cycleBrowserQuality()" style="display:none;" title="切换实时流画质">画质:流畅</button>
           <button class="btn sm primary" id="brTakeoverBtn" onclick="toggleBrowserTakeover()">接管操控</button>
         </div>
       </div>
@@ -986,6 +992,7 @@ svg.ico.xs { width: 12.5px; height: 12.5px; }
           <img id="brShotImg" alt="Live Chrome" draggable="false">
           <button class="br-watch-overlay" onclick="event.stopPropagation();startBrowserTakeover()">点击接管 · 实时远程操控</button>
         </div>
+        <textarea id="brHiddenInput" class="br-hidden-input" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" aria-label="远程键盘输入代理"></textarea>
         <div id="brEmptyHint" style="margin:auto;text-align:center;color:var(--muted);font-size:13px;">正在加载持久化浏览器画面…</div>
         <div class="br-meta-line" id="brMetaLine" style="display:none;">
           <span id="brMetaTitle" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
@@ -995,17 +1002,16 @@ svg.ico.xs { width: 12.5px; height: 12.5px; }
       </div>
       <div class="br-controls">
         <div class="br-ctrl-row">
+          <button class="btn sm primary" id="brKbdBtn" style="display:none;" onclick="focusRemoteKeyboard()" title="唤起手机/系统键盘直接输入">⌨️ 键盘</button>
+          <button class="btn sm" id="brPasteBtn" style="display:none;" onclick="pasteClipboardToBrowser()" title="把剪贴板粘贴到远程焦点">📋 粘贴</button>
           <button class="btn sm" onclick="browserScroll(-500)"><span data-ico="arrowUp" data-ico-cls="xs"></span>上滚</button>
           <button class="btn sm" onclick="browserScroll(500)"><span data-ico="arrowDown" data-ico-cls="xs"></span>下滚</button>
-          <button class="btn sm" onclick="refreshBrowserShot()"><span data-ico="refresh" data-ico-cls="xs"></span>抓帧</button>
+          <button class="btn sm" id="brGrabBtn" onclick="refreshBrowserShot()"><span data-ico="refresh" data-ico-cls="xs"></span>抓帧</button>
           <button class="btn sm" onclick="browserKey('Tab')">Tab</button>
+          <button class="btn sm" onclick="browserKey('Backspace')" title="退格">⌫</button>
+          <button class="btn sm" onclick="browserKey('Enter')" title="回车">↵</button>
           <button class="btn sm" onclick="browserKey('Escape')">Esc</button>
           <button class="btn sm" onclick="openBrowserLightbox()">大图</button>
-        </div>
-        <div class="br-ctrl-row" id="brTypeRow">
-          <input class="br-type-input" id="brTypeInput" placeholder="输入文字/密码发送到页面焦点（回车提交）…">
-          <button class="btn sm primary" onclick="browserSendText(true)">输入↵</button>
-          <button class="btn sm" onclick="browserKey('Backspace')" title="退格">⌫</button>
         </div>
       </div>
     </div>
@@ -1158,6 +1164,7 @@ const state = {
     timer: null,
     loading: false,
     takeover: false,
+    quality: 50,
     streamId: '',
     streamAbort: null,
     frameCount: 0,
@@ -2518,22 +2525,29 @@ function updateBrowserModeUI() {
   const txt = $('brModeText');
   const btn = $('brTakeoverBtn');
   const autoBtn = $('brAutoBtn');
+  const qualBtn = $('brQualBtn');
   const wrap = $('brCanvasWrap');
   const tip = $('brTipLine');
   st.classList.toggle('takeover', live);
   wrap.classList.toggle('live', live);
   autoBtn.style.display = live ? 'none' : 'inline-flex';
+  qualBtn.style.display = live ? 'inline-flex' : 'none';
+  $('brKbdBtn').style.display = live ? 'inline-flex' : 'none';
+  $('brPasteBtn').style.display = live ? 'inline-flex' : 'none';
+  $('brGrabBtn').style.display = live ? 'none' : 'inline-flex';
   autoBtn.textContent = state.browser.autoSec > 0 ? `刷新:${state.browser.autoSec}s` : '刷新:手动';
+  const qLabel = state.browser.quality <= 55 ? '流畅' : (state.browser.quality <= 70 ? '均衡' : '高清');
+  qualBtn.textContent = `画质:${qLabel}`;
   if (live) {
     txt.textContent = state.browser.fps > 0
       ? `实时接管中 · ${state.browser.fps} FPS`
-      : '实时接管中 · 画面按需秒推';
+      : '实时接管中 · 直连键盘已就绪';
     btn.textContent = '结束接管';
     btn.classList.remove('primary');
     btn.style.background = 'rgba(248, 90, 106, 0.2)';
     btn.style.borderColor = 'rgba(248, 90, 106, 0.5)';
     btn.style.color = '#ff98a3';
-    tip.textContent = '已进入远程桌面模式：可直接点击/拖拽/滚轮/键盘打字与 Ctrl+V 粘贴；手机可点击与滑动滚屏。';
+    tip.textContent = '点击画面任意输入框即可直接用键盘打字（支持中英文 IME、Cmd/Ctrl+A/V）；手机点画面或「⌨️ 键盘」弹出输入法。';
   } else {
     txt.textContent = state.browser.autoSec > 0
       ? `观望模式 · 每 ${state.browser.autoSec}s 定时刷新`
@@ -2546,6 +2560,36 @@ function updateBrowserModeUI() {
     tip.textContent = '当前为只读观望模式（防误触 Agent 操作），需要手动登录或操作网页时点「接管操控」。';
   }
 }
+
+window.cycleBrowserQuality = () => {
+  const tiers = [50, 66, 82];
+  const idx = tiers.indexOf(state.browser.quality);
+  state.browser.quality = tiers[(idx + 1) % tiers.length];
+  updateBrowserModeUI();
+  if (state.browser.takeover) startBrowserTakeover();
+};
+
+window.focusRemoteKeyboard = () => {
+  if (!state.browser.takeover) return;
+  const hi = $('brHiddenInput');
+  if (hi) hi.focus({ preventScroll: true });
+};
+
+window.pasteClipboardToBrowser = async () => {
+  if (!state.browser.takeover) return;
+  try {
+    const text = await navigator.clipboard.readText();
+    if (text) {
+      sendFastBrowserInput({ type: 'text', text, pressEnter: false }, true);
+      showToast('已粘贴到远程页面', 1400);
+    } else {
+      showToast('剪贴板为空', 1500);
+    }
+  } catch {
+    const fallback = prompt('浏览器限制自动读剪贴板，请直接粘贴到此处发送：');
+    if (fallback) sendFastBrowserInput({ type: 'text', text: fallback, pressEnter: false }, true);
+  }
+};
 
 function paintBrowserFrame(base64, meta) {
   if (meta) state.browser.meta = { ...state.browser.meta, ...meta };
@@ -2635,9 +2679,9 @@ window.startBrowserTakeover = async () => {
   state.browser.lastFpsTs = Date.now();
   state.browser.fps = 0;
   updateBrowserModeUI();
-  setTimeout(() => $('brCanvasWrap')?.focus(), 40);
+  setTimeout(() => focusRemoteKeyboard(), 40);
 
-  const qs = new URLSearchParams({ quality: '64' });
+  const qs = new URLSearchParams({ quality: String(state.browser.quality || 50) });
   if (state.browser.targetId) qs.set('targetId', state.browser.targetId);
 
   try {
@@ -2716,16 +2760,42 @@ window.stopBrowserTakeover = (resumeWatch = true) => {
   }
 };
 
-function sendFastBrowserInput(payload) {
+let inputBatch = [];
+let inputFlushTimer = null;
+
+function flushBrowserInputBatch() {
+  inputFlushTimer = null;
+  if (!inputBatch.length) return;
+  const events = inputBatch;
+  inputBatch = [];
   fetch('./api/browser/input', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       streamId: state.browser.streamId,
       targetId: state.browser.targetId,
-      ...payload,
+      events,
     }),
   }).catch(() => {});
+}
+
+function sendFastBrowserInput(payload, immediate = false) {
+  // Coalesce consecutive mousemove / wheel events to minimize HTTP overhead
+  const last = inputBatch[inputBatch.length - 1];
+  if (payload.type === 'mousemove' && last && last.type === 'mousemove') {
+    inputBatch[inputBatch.length - 1] = payload;
+  } else if (payload.type === 'wheel' && last && last.type === 'wheel') {
+    last.deltaX = (last.deltaX || 0) + (payload.deltaX || 0);
+    last.deltaY = (last.deltaY || 0) + (payload.deltaY || 0);
+  } else {
+    inputBatch.push(payload);
+  }
+  if (immediate || inputBatch.length >= 12) {
+    if (inputFlushTimer) { clearTimeout(inputFlushTimer); inputFlushTimer = null; }
+    flushBrowserInputBatch();
+  } else if (!inputFlushTimer) {
+    inputFlushTimer = setTimeout(flushBrowserInputBatch, 32);
+  }
 }
 
 function getCanvasRemoteCoords(clientX, clientY) {
@@ -2747,27 +2817,29 @@ function getKeyModifiers(e) {
   return (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
 }
 
-// Remote Desktop Pointer / Wheel / Touch / Keyboard handlers on #brCanvasWrap
+// Remote Desktop Pointer / Wheel / Touch + Hidden Proxy Textarea Keyboard (Desktop IME + Mobile Native Keyboard!)
 (function bindRemoteDesktopCanvas() {
   const wrap = $('brCanvasWrap');
+  const hiddenInput = $('brHiddenInput');
   let lastMoveTs = 0;
   let pointerDown = false;
   let touchStartY = null;
   let touchMoved = false;
+  let remoteImeComposing = false;
 
   wrap.addEventListener('pointerdown', (e) => {
     if (!state.browser.takeover) return;
-    if (e.pointerType === 'touch') return; // handled by touch listeners for smooth mobile scroll vs tap
+    if (e.pointerType === 'touch') return;
     e.preventDefault();
-    wrap.focus();
+    focusRemoteKeyboard();
     const pos = getCanvasRemoteCoords(e.clientX, e.clientY);
     if (!pos) return;
     pointerDown = true;
     const btn = e.button === 2 ? 'right' : (e.button === 1 ? 'middle' : 'left');
     const rip = document.createElement('div');
     rip.className = 'click-ripple'; rip.style.left = `${pos.localX}px`; rip.style.top = `${pos.localY}px`;
-    wrap.appendChild(rip); setTimeout(() => rip.remove(), 450);
-    sendFastBrowserInput({ type: 'mousedown', x: pos.x, y: pos.y, button: btn, clickCount: e.detail || 1, buttons: e.buttons, modifiers: getKeyModifiers(e) });
+    wrap.appendChild(rip); setTimeout(() => rip.remove(), 420);
+    sendFastBrowserInput({ type: 'mousedown', x: pos.x, y: pos.y, button: btn, clickCount: e.detail || 1, buttons: e.buttons, modifiers: getKeyModifiers(e) }, true);
   });
 
   wrap.addEventListener('pointerup', (e) => {
@@ -2777,17 +2849,17 @@ function getKeyModifiers(e) {
     const pos = getCanvasRemoteCoords(e.clientX, e.clientY);
     if (!pos) return;
     const btn = e.button === 2 ? 'right' : (e.button === 1 ? 'middle' : 'left');
-    sendFastBrowserInput({ type: 'mouseup', x: pos.x, y: pos.y, button: btn, clickCount: e.detail || 1, modifiers: getKeyModifiers(e) });
+    sendFastBrowserInput({ type: 'mouseup', x: pos.x, y: pos.y, button: btn, clickCount: e.detail || 1, modifiers: getKeyModifiers(e) }, true);
   });
 
   wrap.addEventListener('pointermove', (e) => {
     if (!state.browser.takeover || e.pointerType === 'touch') return;
     const now = Date.now();
-    if (now - lastMoveTs < 55) return;
+    if (now - lastMoveTs < 45) return;
     lastMoveTs = now;
     const pos = getCanvasRemoteCoords(e.clientX, e.clientY);
     if (!pos) return;
-    sendFastBrowserInput({ type: 'mousemove', x: pos.x, y: pos.y, buttons: pointerDown ? (e.buttons || 1) : 0, modifiers: getKeyModifiers(e) });
+    sendFastBrowserInput({ type: 'mousemove', x: pos.x, y: pos.y, buttons: pointerDown ? (e.buttons || 1) : 0, modifiers: getKeyModifiers(e) }, false);
   });
 
   wrap.addEventListener('contextmenu', (e) => { if (state.browser.takeover) e.preventDefault(); });
@@ -2796,10 +2868,10 @@ function getKeyModifiers(e) {
     if (!state.browser.takeover) return;
     e.preventDefault();
     const pos = getCanvasRemoteCoords(e.clientX, e.clientY) || { x: 720, y: 450 };
-    sendFastBrowserInput({ type: 'wheel', x: pos.x, y: pos.y, deltaX: e.deltaX, deltaY: e.deltaY, modifiers: getKeyModifiers(e) });
+    sendFastBrowserInput({ type: 'wheel', x: pos.x, y: pos.y, deltaX: e.deltaX, deltaY: e.deltaY, modifiers: getKeyModifiers(e) }, false);
   }, { passive: false });
 
-  // Mobile touch: tap = click, vertical swipe = smooth remote scroll
+  // Mobile touch: tap = click + raise native soft keyboard, swipe = remote scroll
   wrap.addEventListener('touchstart', (e) => {
     if (!state.browser.takeover || e.touches.length !== 1) return;
     touchStartY = e.touches[0].clientY;
@@ -2809,11 +2881,11 @@ function getKeyModifiers(e) {
   wrap.addEventListener('touchmove', (e) => {
     if (!state.browser.takeover || e.touches.length !== 1 || touchStartY === null) return;
     const dy = touchStartY - e.touches[0].clientY;
-    if (Math.abs(dy) > 14) {
+    if (Math.abs(dy) > 12) {
       touchMoved = true;
       touchStartY = e.touches[0].clientY;
       const pos = getCanvasRemoteCoords(e.touches[0].clientX, e.touches[0].clientY) || { x: 720, y: 450 };
-      sendFastBrowserInput({ type: 'wheel', x: pos.x, y: pos.y, deltaX: 0, deltaY: Math.round(dy * 2.2) });
+      sendFastBrowserInput({ type: 'wheel', x: pos.x, y: pos.y, deltaX: 0, deltaY: Math.round(dy * 2.2) }, false);
     }
   }, { passive: true });
 
@@ -2825,49 +2897,62 @@ function getKeyModifiers(e) {
       if (pos) {
         const rip = document.createElement('div');
         rip.className = 'click-ripple'; rip.style.left = `${pos.localX}px`; rip.style.top = `${pos.localY}px`;
-        wrap.appendChild(rip); setTimeout(() => rip.remove(), 450);
-        sendFastBrowserInput({ type: 'click', x: pos.x, y: pos.y, button: 'left', clickCount: 1 });
+        wrap.appendChild(rip); setTimeout(() => rip.remove(), 420);
+        sendFastBrowserInput({ type: 'click', x: pos.x, y: pos.y, button: 'left', clickCount: 1 }, true);
+        // Focus hidden proxy textarea inside user gesture so iOS/Android raises system keyboard directly!
+        focusRemoteKeyboard();
       }
     }
     touchStartY = null;
     touchMoved = false;
   });
 
-  // Direct keyboard control when canvas is focused in Takeover Mode
-  wrap.addEventListener('keydown', (e) => {
-    if (!state.browser.takeover) return;
-    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'v') return; // let paste event handle it cleanly
-    e.preventDefault();
-    e.stopPropagation();
-    sendFastBrowserInput({
-      type: 'keydown',
-      key: e.key,
-      code: e.code,
-      keyCode: e.keyCode || 0,
-      modifiers: getKeyModifiers(e),
-    });
+  // Hidden proxy textarea: handles desktop IME, English typing, mobile keyboard, autofill & paste!
+  hiddenInput.addEventListener('compositionstart', () => { remoteImeComposing = true; });
+  hiddenInput.addEventListener('compositionend', () => {
+    remoteImeComposing = false;
+    const val = hiddenInput.value;
+    hiddenInput.value = '';
+    if (state.browser.takeover && val) {
+      sendFastBrowserInput({ type: 'text', text: val, pressEnter: false }, true);
+    }
   });
 
-  wrap.addEventListener('keyup', (e) => {
-    if (!state.browser.takeover) return;
-    e.preventDefault();
-    e.stopPropagation();
-    sendFastBrowserInput({
-      type: 'keyup',
-      key: e.key,
-      code: e.code,
-      keyCode: e.keyCode || 0,
-      modifiers: getKeyModifiers(e),
-    });
+  hiddenInput.addEventListener('input', (e) => {
+    if (!state.browser.takeover || remoteImeComposing || e.isComposing) return;
+    const val = hiddenInput.value;
+    hiddenInput.value = '';
+    if (val) {
+      sendFastBrowserInput({ type: 'text', text: val, pressEnter: false }, true);
+    }
   });
 
-  wrap.addEventListener('paste', (e) => {
+  hiddenInput.addEventListener('paste', (e) => {
     if (!state.browser.takeover) return;
     const text = e.clipboardData?.getData('text');
     if (text) {
       e.preventDefault();
       e.stopPropagation();
-      sendFastBrowserInput({ type: 'text', text, pressEnter: false });
+      hiddenInput.value = '';
+      sendFastBrowserInput({ type: 'text', text, pressEnter: false }, true);
+    }
+  });
+
+  const SPECIAL_KEYS = new Set([
+    'Backspace', 'Enter', 'Tab', 'Escape', 'Delete',
+    'ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown',
+    'Home', 'End', 'PageUp', 'PageDown',
+  ]);
+
+  hiddenInput.addEventListener('keydown', (e) => {
+    if (!state.browser.takeover || remoteImeComposing || e.isComposing || e.keyCode === 229) return;
+    const hasMod = e.ctrlKey || e.metaKey || e.altKey;
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'v') return; // let paste event fire
+    if (SPECIAL_KEYS.has(e.key) || hasMod) {
+      e.preventDefault();
+      e.stopPropagation();
+      sendFastBrowserInput({ type: 'keydown', key: e.key, code: e.code, keyCode: e.keyCode || 0, modifiers: getKeyModifiers(e) }, true);
+      sendFastBrowserInput({ type: 'keyup', key: e.key, code: e.code, keyCode: e.keyCode || 0, modifiers: getKeyModifiers(e) }, true);
     }
   });
 })();
@@ -2918,29 +3003,18 @@ $('brUrlInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') brow
 
 window.browserScroll = async (deltaY) => {
   if (state.browser.takeover) {
-    sendFastBrowserInput({ type: 'wheel', x: 720, y: 450, deltaX: 0, deltaY });
+    sendFastBrowserInput({ type: 'wheel', x: 720, y: 450, deltaX: 0, deltaY }, true);
     return;
   }
   const r = await fetch('./api/browser/interact', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetId: state.browser.targetId, action: 'scroll', deltaY }) });
   const d = await r.json().catch(() => null);
   if (d?.ok) applyBrowserShotPayload(d);
 };
-window.browserSendText = async (pressEnter = true) => {
-  const text = $('brTypeInput').value; if (!text) return;
-  $('brTypeInput').value = '';
-  if (state.browser.takeover) {
-    sendFastBrowserInput({ type: 'text', text, pressEnter });
-    return;
-  }
-  const r = await fetch('./api/browser/interact', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetId: state.browser.targetId, action: 'type', text, pressEnter }) });
-  const d = await r.json().catch(() => null);
-  if (d?.ok) applyBrowserShotPayload(d);
-};
-$('brTypeInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') browserSendText(true); });
 window.browserKey = async (key) => {
   if (state.browser.takeover) {
-    sendFastBrowserInput({ type: 'keydown', key, code: key });
-    sendFastBrowserInput({ type: 'keyup', key, code: key });
+    sendFastBrowserInput({ type: 'keydown', key, code: key }, true);
+    sendFastBrowserInput({ type: 'keyup', key, code: key }, true);
+    focusRemoteKeyboard();
     return;
   }
   const r = await fetch('./api/browser/interact', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetId: state.browser.targetId, action: 'key', key }) });
