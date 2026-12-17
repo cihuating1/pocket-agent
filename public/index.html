@@ -1592,7 +1592,7 @@ function openContextModal() {
 window.runCompact = async () => {
   window.closeUsageModal();
   if (state.running || !state.currentSession) return;
-  if (!confirm('将自动提炼当前对话摘要，并无缝开启 0% 占用的新对话接管上下文。继续吗？')) return;
+  if (!confirm(L('将自动提炼当前对话摘要，并无缝开启 0% 占用的新对话接管上下文。继续吗？', 'Summarize this conversation and seamlessly open a fresh session with the handoff summary. Continue?'))) return;
   const oldSession = state.currentSession;
   const oldTitle = String(oldSession.title || '对话').replace(/^📦\s*/, '');
   const model = $('modelSelect').value || oldSession.model;
@@ -1990,7 +1990,7 @@ async function togglePinSession(id) {
 
 async function renameSession(id) {
   const s = state.sessions.find((x) => x.id === id);
-  const next = prompt('修改会话标题：', s?.title || state.currentSession?.title || '');
+  const next = prompt(L('修改会话标题：', 'Rename session:'), s?.title || state.currentSession?.title || '');
   if (next === null || !next.trim()) return;
   const r = await fetch(`./api/session/${encodeURIComponent(id)}`, {
     method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: next.trim() }),
@@ -2528,16 +2528,16 @@ $('sendBtn').onclick = () => sendOrEnqueue();
 async function sendOrEnqueue() { if (state.running) await enqueueCurrentInput(); else await sendMessage(); }
 
 async function enqueueCurrentInput() {
-  if (state.pendingFiles.some((p) => p.uploading)) { showToast('附件仍在上传中，请稍候'); return; }
+  if (state.pendingFiles.some((p) => p.uploading)) { showToast(L('附件仍在上传中，请稍候', 'Attachments still uploading…')); return; }
   const text = $('msgInput').value.trim();
   const attachments = state.pendingFiles.map((p) => p.uploaded).filter(Boolean);
   if (!text && !attachments.length) return;
   const r = await fetch('./api/queue', {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sessionId: state.currentSession?.id || '', model: $('modelSelect').value, text, attachments }),
+    body: JSON.stringify({ sessionId: state.currentSession?.id || '', adapter: state.adapter, model: $('modelSelect').value, text, attachments }),
   });
   const d = await r.json().catch(() => null);
-  if (!d?.ok) { showToast(d?.error || '排队失败', 3000, true); return; }
+  if (!d?.ok) { showToast(d?.error || L('排队失败', 'Failed to enqueue'), 3000, true); return; }
   $('msgInput').value = ''; autoGrowInput();
   state.pendingFiles = []; renderPendingFiles();
   state.queue = d.queue || []; renderQueueStrip();
@@ -2635,7 +2635,7 @@ function handleStreamEvent(ev, getTargetMsg) {
 let sendingLock = false;
 async function sendMessage() {
   if (state.running || sendingLock) return;
-  if (state.pendingFiles.some((p) => p.uploading)) { showToast('附件仍在上传中，请稍候'); return; }
+  if (state.pendingFiles.some((p) => p.uploading)) { showToast(L('附件仍在上传中，请稍候', 'Attachments still uploading…')); return; }
   const text = $('msgInput').value.trim();
   const savedPending = state.pendingFiles.slice();
   const attachments = savedPending.map((p) => p.uploaded).filter(Boolean);
@@ -2654,7 +2654,7 @@ async function sendMessage() {
   };
 
   const sendStartAt = Date.now();
-  const payloadStr = JSON.stringify({ sessionId: state.currentSession?.id || '', model: $('modelSelect').value, text, attachments });
+  const payloadStr = JSON.stringify({ sessionId: state.currentSession?.id || '', adapter: state.adapter, model: $('modelSelect').value, text, attachments });
 
   try {
     let resp = null; let lastErr = null;

@@ -9,11 +9,11 @@
 [![Dependencies: 0](https://img.shields.io/badge/Dependencies-0-0ea5e9)](./package.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b.svg)](./LICENSE)
 [![ACP Ready](https://img.shields.io/badge/Protocol-Universal%20ACP%20%2B%204%20CLIs-8b5cf6)](#-multi-cli--universal-acp-adapters)
-[![i18n: EN / 中文](https://img.shields.io/badge/i18n-English%20%7C%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-6366f1)](#-features)
+[![i18n: EN / 中文](https://img.shields.io/badge/i18n-English%20%7C%20%E7%AE%80%E4%BD%93%E4%B8%AD%E6%96%87-6366f1)](#-why-pocketagent)
 
 **English** | [简体中文](./README.zh-CN.md)
 
-[Why PocketAgent?](#-why-pocketagent) · [Screenshots](#-screenshots) · [30s Quick Start](#-30-second-quick-start) · [Multi-CLI Adapters](#-multi-cli-adapters) · [Live Browser Takeover](#-on-demand-webrtch264-live-browser-takeover) · [Comparison](#-comparison)
+[Why PocketAgent?](#-why-pocketagent) · [Screenshots](#-screenshots) · [30s Quick Start](#-30-second-quick-start) · [Multi-CLI & ACP](#-multi-cli--universal-acp-adapters) · [Live Browser Takeover](#-on-demand-webrtch264-live-browser-takeover) · [Comparison](#-comparison)
 
 <br/>
 
@@ -164,7 +164,7 @@ Point `cdpUrl` in `config.local.json` to your persistent Chromium instance (e.g.
 ## 🛡️ Production Deployment & Security
 
 Ready-to-use templates in [`deploy/`](./deploy/):
-- **Systemd service**: [`deploy/agy-workbench.service.example`](./deploy/agy-workbench.service.example)
+- **Systemd service**: [`deploy/pocket-agent.service.example`](./deploy/pocket-agent.service.example)
 - **Nginx reverse proxy (SSE + `/ws/` WebSocket upgrade)**: [`deploy/nginx.conf.example`](./deploy/nginx.conf.example)
 - **Lazy go2rtc H.264 config**: [`deploy/go2rtc.example.yaml`](./deploy/go2rtc.example.yaml)
 

@@ -32,6 +32,7 @@ function loadConfig() {
     addDirs: Array.isArray(fileCfg.addDirs) ? fileCfg.addDirs.map((d) => path.resolve(d)) : [],
     proxyUrl: process.env.AGY_PROXY ?? fileCfg.proxyUrl ?? '',
     consoleToken: process.env.AGY_CONSOLE_TOKEN || fileCfg.consoleToken || '',
+    trustMtlsHeader: process.env.AGY_TRUST_MTLS === '1' || fileCfg.trustMtlsHeader === true,
     brainDir: process.env.AGY_BRAIN_DIR || fileCfg.brainDir || path.join(process.env.HOME || '', '.gemini/antigravity-cli/brain'),
     cdpUrl: process.env.AGY_CDP_URL ?? fileCfg.cdpUrl ?? 'http://127.0.0.1:9222',
     go2rtcUrl: process.env.AGY_GO2RTC_URL ?? fileCfg.go2rtcUrl ?? '',
@@ -314,7 +315,7 @@ function parseCookieValue(cookieHeader, key) {
 }
 
 function checkAuth(req, urlObj) {
-  if (req.headers['x-agy-mtls'] === 'verified') return true;
+  if (CONFIG.trustMtlsHeader && req.headers['x-agy-mtls'] === 'verified') return true;
   if (!CONFIG.consoleToken) return false;
   const hdrTok = req.headers['x-console-token'] || urlObj.searchParams.get('token') || '';
   if (hdrTok && safeTokenEqual(hdrTok, CONFIG.consoleToken)) return true;
@@ -798,7 +799,10 @@ function startCliRun(session, userMsg, assistantMsg, modelId, inheritedClients =
     for (const ln of lines) handleJsonLine(ln);
   });
   child.stderr.on('data', (chunk) => { run.stderrBuf = (run.stderrBuf + chunk.toString('utf8')).slice(-2000); });
-  child.on('close', (code, signal) => {
+  let finalized = false;
+  const finalizeRun = (code, signal, spawnErr = null) => {
+    if (finalized) return;
+    finalized = true;
     clearTimeout(run.timer);
     if (run.stdoutLeftover.trim()) { handleJsonLine(run.stdoutLeftover); run.stdoutLeftover = ''; }
     const elapsed = Number(((Date.now() - run.startedAt) / 1000).toFixed(1));
@@ -806,6 +810,9 @@ function startCliRun(session, userMsg, assistantMsg, modelId, inheritedClients =
     if (run.stoppedByUser) {
       assistantMsg.status = 'stopped';
       if (!assistantMsg.text) assistantMsg.text = '(Stopped by user)';
+    } else if (spawnErr) {
+      assistantMsg.status = 'error';
+      assistantMsg.text = `Failed to launch CLI \`${runBin}\`: ${spawnErr.message}\n\nPlease verify \`${runBin}\` is installed and in \`PATH\`, or configure \`adapterBins\` / \`acpCommand\` in \`config.local.json\`.`;
     } else if (code !== 0 && !assistantMsg.text.trim()) {
       assistantMsg.status = 'error';
       assistantMsg.text = `Execution error (code=${code}${signal ? `, signal=${signal}` : ''}):\n\`\`\`\n${run.stderrBuf.trim() || 'Unknown error'}\n\`\`\``;
@@ -824,21 +831,28 @@ function startCliRun(session, userMsg, assistantMsg, modelId, inheritedClients =
       if (launchQueuedItem(nextItem, carryClients)) return;
     }
     for (const client of carryClients) { try { client.end(); } catch {} }
-  });
+  };
+  child.on('error', (err) => finalizeRun(1, null, err));
+  child.on('close', (code, signal) => finalizeRun(code, signal, null));
   return run;
 }
 
 function launchQueuedItem(item, carryClients) {
   if (!item) return false;
   let session = store.sessions.find((s) => s.id === item.sessionId);
-  const model = validateModelId(item.model, session?.model || store.defaultModel || CONFIG.defaultModel);
+  const adpId = item.adapter ? getAdapter(item.adapter).id : (session?.adapter || store.defaultAdapter || CONFIG.adapter);
+  const model = validateModelId(item.model, session?.model || store.defaultModel || getAdapter(adpId).defaultModel);
   if (!session) {
-    session = { id: 's_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex'), title: '新对话', model, pinned: false, agyConversationId: '', createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
+    session = { id: 's_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex'), title: 'New Chat', adapter: adpId, model, pinned: false, agyConversationId: '', createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
     store.sessions.unshift(session);
-  } else { session.model = model; }
+  } else {
+    session.adapter = adpId;
+    session.model = model;
+  }
+  store.defaultAdapter = adpId;
   store.defaultModel = model;
-  if (session.messages.length === 0 || session.title === '新对话') {
-    session.title = (item.text || (item.attachments?.[0] ? `附件: ${item.attachments[0].name}` : '新对话')).replace(/\s+/g, ' ').slice(0, 28);
+  if (session.messages.length === 0 || session.title === '新对话' || session.title === 'New Chat') {
+    session.title = (item.text || (item.attachments?.[0] ? `Attachment: ${item.attachments[0].name}` : 'New Chat')).replace(/\s+/g, ' ').slice(0, 28);
   }
   const userMsg = { id: 'm_' + Date.now().toString(36) + '_u', role: 'user', text: item.text, attachments: item.attachments || [], createdAt: Date.now() };
   const assistantMsg = { id: 'm_' + Date.now().toString(36) + '_a', role: 'assistant', model, text: '', tools: [], planSteps: [], touchedFiles: [], status: 'running', createdAt: Date.now() };
@@ -1006,7 +1020,8 @@ const server = http.createServer(async (req, res) => {
       const attachments = sanitizeAttachments(body.attachments);
       if (!text && !attachments.length) { sendJson(res, 400, { ok: false, error: 'Empty message' }); return; }
       if (messageQueue.length >= MAX_QUEUE_LEN) { sendJson(res, 429, { ok: false, error: 'Queue full' }); return; }
-      const item = { id: 'q_' + Date.now().toString(36) + '_' + crypto.randomBytes(2).toString('hex'), sessionId: String(body.sessionId || ''), model: validateModelId(body.model, store.defaultModel || CONFIG.defaultModel), text, attachments, createdAt: Date.now() };
+      const adpId = body.adapter ? getAdapter(body.adapter).id : (store.defaultAdapter || CONFIG.adapter);
+      const item = { id: 'q_' + Date.now().toString(36) + '_' + crypto.randomBytes(2).toString('hex'), sessionId: String(body.sessionId || ''), adapter: adpId, model: validateModelId(body.model, store.defaultModel || getAdapter(adpId).defaultModel), text, attachments, createdAt: Date.now() };
       messageQueue.push(item);
       if (activeRun) broadcastEvent(activeRun, { type: 'queue_update', queue: getQueueSummary() });
       sendJson(res, 200, { ok: true, item, queue: getQueueSummary() });
@@ -1068,17 +1083,25 @@ const server = http.createServer(async (req, res) => {
       try { body = await readJsonBody(req); } catch (err) { startingRun = false; throw err; }
       try {
         let session = store.sessions.find((s) => s.id === body.sessionId);
-        const model = validateModelId(body.model, session?.model || store.defaultModel || CONFIG.defaultModel);
+        const adpId = body.adapter ? getAdapter(body.adapter).id : (session?.adapter || store.defaultAdapter || CONFIG.adapter);
+        const model = validateModelId(body.model, session?.model || store.defaultModel || getAdapter(adpId).defaultModel);
         if (!session) {
-          session = { id: 's_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex'), title: '新对话', model, pinned: false, agyConversationId: '', createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
+          session = { id: 's_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex'), title: 'New Chat', adapter: adpId, model, pinned: false, agyConversationId: '', createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
           store.sessions.unshift(session);
-        } else { session.model = model; }
+        } else {
+          if (body.adapter && (session.adapter || ACTIVE_ADAPTER.id) !== adpId) {
+            session.adapter = adpId;
+            session.agyConversationId = '';
+          }
+          session.model = model;
+        }
+        store.defaultAdapter = adpId;
         store.defaultModel = model;
         const text = String(body.text || '').trim();
         const attachments = sanitizeAttachments(body.attachments);
         if (!text && !attachments.length) { sendJson(res, 400, { ok: false, error: 'Empty message' }); return; }
-        if (session.messages.length === 0 || session.title === '新对话') {
-          session.title = (text || (attachments[0] ? `附件: ${attachments[0].name}` : '新对话')).replace(/\s+/g, ' ').slice(0, 28);
+        if (session.messages.length === 0 || session.title === '新对话' || session.title === 'New Chat') {
+          session.title = (text || (attachments[0] ? `Attachment: ${attachments[0].name}` : 'New Chat')).replace(/\s+/g, ' ').slice(0, 28);
         }
         const userMsg = { id: 'm_' + Date.now().toString(36) + '_u', role: 'user', text, attachments, createdAt: Date.now() };
         const assistantMsg = { id: 'm_' + Date.now().toString(36) + '_a', role: 'assistant', model, text: '', tools: [], planSteps: [], touchedFiles: [], status: 'running', createdAt: Date.now() };
@@ -1086,7 +1109,7 @@ const server = http.createServer(async (req, res) => {
         res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'Connection': 'keep-alive', 'X-Accel-Buffering': 'no' });
         const run = startCliRun(session, userMsg, assistantMsg, model);
         run.clients.add(res);
-        res.write(`data: ${JSON.stringify({ type: 'started', sessionId: session.id, session: { id: session.id, title: session.title, model: session.model, pinned: Boolean(session.pinned) }, userMsg, assistantMsg })}\n\n`);
+        res.write(`data: ${JSON.stringify({ type: 'started', sessionId: session.id, session: { id: session.id, title: session.title, adapter: session.adapter, model: session.model, pinned: Boolean(session.pinned) }, userMsg, assistantMsg })}\n\n`);
         req.on('close', () => run.clients.delete(res));
         return;
       } finally { startingRun = false; }

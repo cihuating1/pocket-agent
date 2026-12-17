@@ -2,6 +2,13 @@
 
 All notable changes to **PocketAgent** are documented in this file.
 
+## [1.3.1] - 2026-12-17
+### Security & Bug Fixes
+- **Security hardening**: Gated `X-Agy-Mtls: verified` header trust behind explicit opt-in `trustMtlsHeader: false` (default `false`) to prevent auth bypass when deployed without a sanitizing reverse proxy.
+- **Crash prevention**: Added `child.on('error')` handling in `startCliRun` so selecting an uninstalled CLI binary (`ENOENT`) returns a clear inline error instead of crashing the Node.js server.
+- **Multi-CLI session fixes**: Fixed fresh-session `adapter` passthrough in `/api/chat` and `/api/queue`, auto-renaming of `"New Chat"` sessions, Windows `agy.cmd models` spawn support, and code block copy/wrap edge cases.
+- **Docs & templates**: Fixed broken systemd link in `README.md`, updated `deploy/pocket-agent.service.example`, and added end-to-end security & crash-guard regression tests (`tests/server-security.test.mjs`).
+
 ## [1.3.0] - 2026-12-17
 ### Added
 - **Universal ACP (Agent Client Protocol) Adapter (`adapters/acp.mjs`)**: Full JSON-RPC 2.0 stdio driver supporting `initialize`, `session/new`, `session/load`, `session/prompt`, `session/update` (`agent_message_chunk`, `plan`, `tool_call`, `tool_call_update`), `session/cancel`, and configurable `session/request_permission` handling — compatible with OpenCode, Goose, Zed/JetBrains ACP bridges, and any custom ACP agent.

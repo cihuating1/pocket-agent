@@ -138,6 +138,7 @@ export const agyAdapter = {
         cwd: config.workdir,
         env: buildCliEnv(config),
         stdio: ['ignore', 'pipe', 'pipe'],
+        shell: process.platform === 'win32',
       });
       let out = ''; let err = '';
       const timer = setTimeout(() => { try { child.kill('SIGTERM'); } catch {} }, 18000);

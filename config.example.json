@@ -8,6 +8,7 @@
   "addDirs": [],
   "proxyUrl": "",
   "consoleToken": "change-me-to-a-strong-random-token",
+  "trustMtlsHeader": false,
   "brainDir": "",
   "cdpUrl": "http://127.0.0.1:9222",
   "go2rtcUrl": "",
