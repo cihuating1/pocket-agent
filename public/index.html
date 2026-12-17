@@ -6,7 +6,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Workbench">
-<title>Antigravity Workbench</title>
+<title>PocketAgent · 掌中智台</title>
 <style>
 :root {
   color-scheme: dark;
@@ -846,7 +846,7 @@ svg.ico.xs { width: 12.5px; height: 12.5px; }
       <div class="sb-brand">
         <div class="brand-left">
           <span class="brand-mark" id="brandIcon"></span>
-          <span id="brandTitle">Antigravity</span>
+          <span id="brandTitle">PocketAgent</span>
         </div>
         <span class="badge-v2">v2</span>
       </div>
@@ -870,7 +870,7 @@ svg.ico.xs { width: 12.5px; height: 12.5px; }
       <button class="icon-btn" id="menuBtn" title="会话列表" data-ico="menu"></button>
       <div class="top-title" id="chatTitleWrap" title="点击重命名当前会话">
         <span class="dot" id="statusDot"></span>
-        <span id="chatTitle">Antigravity Workbench</span>
+        <span id="chatTitle">PocketAgent · 掌中智台</span>
       </div>
       <button class="wb-toggle-btn" id="cmdkBtn" title="全局命令面板 (⌘K / Ctrl+K)">
         <span data-ico="command" data-ico-cls="sm"></span>
@@ -1136,7 +1136,7 @@ function hydrateStaticIcons() {
 }
 
 const state = {
-  appTitle: 'Antigravity Workbench',
+  appTitle: 'PocketAgent',
   models: [],
   sessions: [],
   currentSession: null,
@@ -1423,7 +1423,7 @@ window.runCompact = async () => {
 };
 
 function openQuotaModal() {
-  $('usageModalTitle').textContent = 'Antigravity 账号额度用量';
+  $('usageModalTitle').textContent = '账号额度用量';
   const q = state.quota?.quota;
   if (!q) {
     $('usageModalBody').innerHTML = `<p style="color:var(--muted);font-size:13px;">${state.quotaRefreshing ? '正在从官方 CLI 拉取实时额度（约 5 秒）…' : '暂无缓存数据，请点击下方按钮拉取。'}</p>`;
@@ -1856,7 +1856,7 @@ function renderMessages(scrollBottom = true) {
     const bodyHtml = m.text
       ? `<div class="md-body">${renderMarkdown(m.text)}</div>`
       : (m.status === 'running' ? '<div style="color:var(--muted);font-size:13.5px;display:flex;align-items:center;gap:8px;"><span class="spin"></span>思考与执行中…</div>' : '');
-    const modelLabel = state.models.find((x) => x.id === m.model)?.label || m.model || 'Antigravity';
+    const modelLabel = state.models.find((x) => x.id === m.model)?.label || m.model || 'Agent';
     const touchedCount = Array.isArray(m.touchedFiles) ? m.touchedFiles.length : 0;
     const prevUser = idx > 0 && sess.messages[idx - 1]?.role === 'user' ? sess.messages[idx - 1] : null;
     return `<div class="msg-row assistant" id="row-${m.id}">
@@ -3422,7 +3422,7 @@ async function initApp(preferId) {
   const d = await r.json();
   if (!d.ok) return;
 
-  state.appTitle = d.appTitle || 'Antigravity Workbench';
+  state.appTitle = d.appTitle || 'PocketAgent';
   $('brandTitle').textContent = state.appTitle;
   document.title = state.appTitle;
   state.models = d.models || [];

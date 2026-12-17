@@ -25,7 +25,7 @@ function loadConfig() {
   return {
     port: Number(process.env.AGY_WEB_PORT || fileCfg.port || 3296),
     host: process.env.AGY_WEB_HOST || fileCfg.host || '127.0.0.1',
-    appTitle: process.env.AGY_APP_TITLE || fileCfg.appTitle || 'Antigravity Workbench',
+    appTitle: process.env.AGY_APP_TITLE || fileCfg.appTitle || 'PocketAgent',
     adapter: adapter.id,
     cliBin: process.env.AGY_BIN || fileCfg.cliBin || adapter.defaultBin,
     workdir,
@@ -38,7 +38,7 @@ function loadConfig() {
     defaultModel: process.env.AGY_DEFAULT_MODEL || fileCfg.defaultModel || adapter.defaultModel,
     systemPromptPrefix: Array.isArray(fileCfg.systemPromptPrefix) && fileCfg.systemPromptPrefix.length
       ? fileCfg.systemPromptPrefix
-      : ['You are replying in Antigravity Web Workbench (Markdown, tables, code blocks, and live workbench panels are supported). Keep responses clear and concise.'],
+      : ['You are replying in PocketAgent Web Workbench (Markdown, tables, code blocks, and live workbench panels are supported). Keep responses clear and concise.'],
     footerLinks: Array.isArray(fileCfg.footerLinks) ? fileCfg.footerLinks : [],
     fileRoots: Array.isArray(fileCfg.fileRoots) ? fileCfg.fileRoots : [{ id: 'workspace', label: 'Workspace', path: workdir }],
     slashCommands: Array.isArray(fileCfg.slashCommands) ? fileCfg.slashCommands : [],

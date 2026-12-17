@@ -1,7 +1,7 @@
 {
-  "name": "agy-workbench",
+  "name": "pocket-agent",
   "version": "1.0.0",
-  "description": "Zero-dependency, mobile-first web workbench for Antigravity, Claude Code, Codex, and Gemini CLIs with WebRTC/H.264 live browser takeover, artifact preview, message queueing, and Cmd+K palette.",
+  "description": "PocketAgent (掌中智台) — Zero-dependency, mobile-first cloud workbench for Claude Code, Codex, Antigravity & Gemini CLIs with on-demand WebRTC/H.264 live browser takeover.",
   "type": "module",
   "main": "server.mjs",
   "scripts": {
