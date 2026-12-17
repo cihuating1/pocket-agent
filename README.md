@@ -12,9 +12,30 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b.svg)](./LICENSE)
 [![CLIs: 4](https://img.shields.io/badge/Adapters-Antigravity%20%7C%20Claude%20%7C%20Codex%20%7C%20Gemini-8b5cf6)](#-multi-cli-adapters--多-cli-适配)
 
-[中文文档](#-为什么做-pocketagent掌中智台) · [English Overview](#-english-overview) · [30 秒快速上手](#-30-秒快速上手) · [实时浏览器接管](#-按需-webrtch264-实时浏览器接管) · [对比同类方案](#-与同类项目对比)
+[中文文档](#-为什么做-pocketagent掌中智台) · [English Overview](#-english-overview) · [界面预览](#-界面预览--screenshots) · [30 秒快速上手](#-30-秒快速上手) · [实时浏览器接管](#-按需-webrtch264-实时浏览器接管) · [对比同类方案](#-与同类项目对比)
+
+<br/>
+
+<img src="./docs/screenshots/desktop-workbench.png" alt="PocketAgent Desktop Split-Pane Workbench" width="100%" />
 
 </div>
+
+---
+
+## 🖼️ 界面预览 · Screenshots
+
+<table>
+  <tr>
+    <td width="64%" align="center">
+      <img src="./docs/screenshots/desktop-cmdk.png" alt="Command Palette Cmd+K" width="100%" /><br/>
+      <sub><b>⌘K 全局命令面板</b>：一键切换会话、模型、快捷指令与工作台</sub>
+    </td>
+    <td width="36%" align="center">
+      <img src="./docs/screenshots/mobile-view.png" alt="Mobile-First UI" width="100%" /><br/>
+      <sub><b>移动优先竖屏界面</b>：悬浮胶囊输入栏、任务计划卡与弱网优化</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
