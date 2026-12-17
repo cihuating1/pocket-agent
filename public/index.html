@@ -412,8 +412,11 @@ svg.ico.xs { width: 12.5px; height: 12.5px; }
 }
 .copy-btn:hover { color: var(--text); border-color: var(--border-strong); }
 .code-wrap pre {
-  margin: 0; padding: 12px; overflow-x: auto;
+  margin: 0; padding: 12px; overflow-x: auto; -webkit-overflow-scrolling: touch;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12.5px; line-height: 1.56; color: #d5dfee;
+}
+.code-wrap pre.wrap-lines {
+  white-space: pre-wrap; word-break: break-word; overflow-wrap: anywhere;
 }
 .md-body blockquote {
   margin: 10px 0; padding: 8px 13px; border-left: 3px solid var(--acc);
@@ -1417,9 +1420,29 @@ function showToast(msg, ms = 3000, isErr = false) {
   toastTimer = setTimeout(() => el.classList.remove('show'), ms);
 }
 
-async function copyText(str, okMsg = '已复制到剪贴板') {
-  try { await navigator.clipboard.writeText(String(str || '')); showToast(okMsg, 1700); }
-  catch { showToast('复制失败，请手动选择', 2400, true); }
+async function safeClipboardWrite(str) {
+  const text = String(str ?? '');
+  if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try { await navigator.clipboard.writeText(text); return true; } catch {}
+  }
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.setAttribute('readonly', '');
+  ta.style.cssText = 'position:fixed;top:-9999px;left:-9999px;opacity:0;font-size:16px;';
+  document.body.appendChild(ta);
+  ta.focus();
+  ta.select();
+  ta.setSelectionRange(0, text.length);
+  let ok = false;
+  try { ok = document.execCommand('copy'); } catch {}
+  ta.remove();
+  return ok;
+}
+
+async function copyText(str, okMsg = L('已复制到剪贴板', 'Copied to clipboard')) {
+  const ok = await safeClipboardWrite(str);
+  if (ok) showToast(okMsg, 1700);
+  else showToast(L('复制失败，请手动选择', 'Copy failed, please select manually'), 2400, true);
 }
 
 // ============================================================
@@ -1823,16 +1846,39 @@ function renderMarkdown(md) {
   });
   html = html.replace(/\x00CODEBLOCK_(\d+)\x00/g, (_, idx) => {
     const b = codeBlocks[Number(idx)];
-    return `<div class="code-wrap"><div class="code-bar"><span>${escHtml(b.lang)}</span><button class="copy-btn" onclick="copyCode(this,'${encodeURIComponent(b.code)}')">${L('复制', 'Copy')}</button></div><pre><code>${escHtml(b.code)}</code></pre></div>`;
+    const langLower = String(b.lang || '').toLowerCase();
+    const autoWrap = !langLower || ['text', 'txt', 'plain', 'markdown', 'md', 'prompt'].includes(langLower);
+    return `<div class="code-wrap"><div class="code-bar"><span>${escHtml(b.lang)}</span><div style="display:flex;gap:5px;"><button class="copy-btn" onclick="toggleCodeWrap(this)">${autoWrap ? L('不换行', 'No Wrap') : L('换行', 'Wrap')}</button><button class="copy-btn" onclick="copyCodeBlock(this)">${L('复制', 'Copy')}</button></div></div><pre class="${autoWrap ? 'wrap-lines' : ''}"><code>${escHtml(b.code)}</code></pre></div>`;
   });
   return html;
 }
 
-window.copyCode = (btn, encoded) => {
-  navigator.clipboard.writeText(decodeURIComponent(encoded)).then(() => {
-    const old = btn.textContent; btn.textContent = '已复制 ✓';
+window.toggleCodeWrap = (btn) => {
+  const pre = btn?.closest('.code-wrap')?.querySelector('pre');
+  if (!pre) return;
+  const wrapped = pre.classList.toggle('wrap-lines');
+  btn.textContent = wrapped ? L('不换行', 'No Wrap') : L('换行', 'Wrap');
+};
+window.copyCodeBlock = async (btn) => {
+  const box = btn?.closest('.code-wrap, .tool-out-wrap');
+  const text = box?.querySelector('pre code, pre, .tool-out')?.textContent || '';
+  const ok = await safeClipboardWrite(text);
+  if (ok) {
+    const old = btn.textContent; btn.textContent = L('已复制 ✓', 'Copied ✓');
     setTimeout(() => { btn.textContent = old; }, 1400);
-  });
+  } else {
+    showToast(L('复制失败，请手动选择', 'Copy failed'), 2400, true);
+  }
+};
+window.copyCode = async (btn, encoded) => {
+  const text = encoded !== undefined ? decodeURIComponent(encoded) : (btn?.closest('.code-wrap, .tool-out-wrap')?.querySelector('pre code, .tool-out')?.textContent || '');
+  const ok = await safeClipboardWrite(text);
+  if (ok) {
+    const old = btn.textContent; btn.textContent = L('已复制 ✓', 'Copied ✓');
+    setTimeout(() => { btn.textContent = old; }, 1400);
+  } else {
+    showToast(L('复制失败，请手动选择', 'Copy failed'), 2400, true);
+  }
 };
 window.previewImg = (url) => { $('lightboxImg').src = url; $('lightbox').classList.add('show'); };
 $('lightbox').onclick = () => $('lightbox').classList.remove('show');
@@ -2008,7 +2054,7 @@ function renderToolsCapsuleHtml(msg) {
       : '';
     const out = t.outputPreview
       ? `<div class="tool-out-wrap">
-           <div class="tool-out-bar"><span>${L('输出预览', 'Output')}</span><button class="copy-btn" onclick="event.stopPropagation();copyCode(this,'${encodeURIComponent(t.outputPreview)}')">${L('复制', 'Copy')}</button></div>
+           <div class="tool-out-bar"><span>${L('输出预览', 'Output')}</span><button class="copy-btn" onclick="event.stopPropagation();copyCodeBlock(this)">${L('复制', 'Copy')}</button></div>
            <div class="tool-out">${escHtml(t.outputPreview)}</div>
          </div>`
       : '';
