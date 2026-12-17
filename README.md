@@ -106,17 +106,22 @@ Switch engines per session directly in the UI composer or `⌘K` palette (or via
 
 ## ⚡ 30-Second Quick Start
 
-### 1. Zero-Config Quick Start (VPS or Personal PC — No `npm install`)
+### 1. Zero-Config Quick Start (1 Command — No `git clone` or `npm install` Needed)
+
+```bash
+# Run directly from GitHub via npx (auto-detects installed CLIs & generates a strong token):
+npx github:cihuating1/pocket-agent
+
+# On a personal PC with no VPS? Add --tunnel for an instant mobile HTTPS URL via cloudflared:
+npx github:cihuating1/pocket-agent --tunnel
+```
+
+Or clone locally:
 
 ```bash
 git clone https://github.com/cihuating1/pocket-agent.git
 cd pocket-agent
-
-# Auto-detects installed CLIs (codex/claude/agy/gemini), generates a strong token & starts immediately:
-npm run quickstart
-
-# On a personal PC with no VPS? Add --tunnel to get an instant mobile HTTPS URL via cloudflared:
-npm run tunnel
+npm run quickstart   # or: npm run tunnel
 ```
 
 Or configure manually (`cp config.example.json config.local.json`) and switch engines live from the UI composer or `⌘K` palette — **each session can run a different CLI engine without restarting the server**.

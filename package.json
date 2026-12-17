@@ -7,6 +7,15 @@
   "bin": {
     "pocket-agent": "./cli.mjs"
   },
+  "files": [
+    "cli.mjs",
+    "server.mjs",
+    "config.example.json",
+    "adapters",
+    "public",
+    "LICENSE",
+    "README.md"
+  ],
   "scripts": {
     "start": "node server.mjs",
     "quickstart": "node cli.mjs",

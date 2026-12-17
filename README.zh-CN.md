@@ -77,14 +77,19 @@
 ## ⚡ 30 秒快速上手（支持 VPS，也支持直接部署在个人 Windows/macOS/Linux 电脑）
 
 ```bash
-git clone https://github.com/cihuating1/pocket-agent.git
-cd pocket-agent
-
-# 零配置一键启动：自动探测本机已装的 CLI（codex/claude/agy/gemini）并生成随机 Token
-npm run quickstart
+# 免克隆、免安装依赖，一行命令直接跑（自动探测本机 CLI 并生成强随机 Token）：
+npx github:cihuating1/pocket-agent
 
 # 没有云服务器、直接跑在自己电脑上？加 --tunnel 自动拉起 Cloudflare 临时隧道供手机直连：
-npm run tunnel
+npx github:cihuating1/pocket-agent --tunnel
+```
+
+也可以本地克隆运行：
+
+```bash
+git clone https://github.com/cihuating1/pocket-agent.git
+cd pocket-agent
+npm run quickstart   # 或: npm run tunnel
 ```
 
 启动后即可在输入框左下角或 `⌘K` 面板里**按会话实时切换 4 家 CLI 引擎**（无需重启服务），也可以在 `config.local.json` 中配置 `iceServers`（STUN / Cloudflare Calls TURN / `coturn`）加速移动弱网 WebRTC 连接。

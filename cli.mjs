@@ -136,7 +136,11 @@ async function ensureConfig(cfgPath, forceSetup) {
 }
 
 async function main() {
-  const cfgPath = process.env.AGY_CONFIG_PATH || path.join(__dirname, 'config.local.json');
+  const isNpxCache = __dirname.includes('_npx') || __dirname.includes(`${path.sep}node_modules${path.sep}`);
+  const defaultBaseDir = isNpxCache ? path.join(os.homedir(), '.pocket-agent') : __dirname;
+  if (isNpxCache) fs.mkdirSync(defaultBaseDir, { recursive: true });
+  const cfgPath = process.env.AGY_CONFIG_PATH || path.join(defaultBaseDir, 'config.local.json');
+  const dataDir = process.env.AGY_DATA_DIR || path.join(defaultBaseDir, 'data');
   const cfg = await ensureConfig(cfgPath, args.has('--setup'));
 
   const port = parsePortFlag() || Number(process.env.AGY_WEB_PORT || cfg.port || 3296);
@@ -145,6 +149,7 @@ async function main() {
   const env = {
     ...process.env,
     AGY_CONFIG_PATH: cfgPath,
+    AGY_DATA_DIR: dataDir,
     AGY_WEB_PORT: String(port),
     AGY_WEB_HOST: host,
   };
