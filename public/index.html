@@ -580,9 +580,37 @@ svg.ico.xs { width: 12.5px; height: 12.5px; }
 }
 .workbench.open { width: var(--wb-width); border-left-width: 1px; }
 .workbench.fullscreen {
-  position: fixed !important; inset: 0 !important; width: 100vw !important;
-  z-index: 70 !important; border-left: none !important; transform: none !important;
+  position: fixed !important; inset: 0 !important;
+  width: 100vw !important; max-width: 100vw !important;
+  height: 100vh; height: 100dvh !important;
+  z-index: 70 !important; border-left: none !important;
+  transform: none !important; box-shadow: none !important;
 }
+.workbench.fullscreen .wb-head { padding: 5px 10px; }
+.workbench.fullscreen .br-tabs-bar { padding: 5px 10px; }
+.workbench.fullscreen .br-url-bar { padding: 5px 10px; }
+.workbench.fullscreen .br-mode-bar { padding: 4px 10px; }
+.workbench.fullscreen .br-controls { padding: 6px 10px; }
+.workbench.fullscreen .br-ctrl-row { flex-wrap: nowrap; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.workbench.fullscreen .br-ctrl-row .btn { flex-shrink: 0; }
+.workbench.fullscreen .br-stage {
+  overflow: hidden; padding: 6px; justify-content: center; align-items: center;
+  min-height: 0; container-type: size;
+}
+.workbench.fullscreen .br-canvas-wrap {
+  width: min(calc(100cqw - 12px), calc((100cqh - 12px) * var(--br-ar, 1.6)));
+  height: auto;
+  max-width: calc(100cqw - 12px);
+  max-height: calc(100cqh - 12px);
+  aspect-ratio: var(--br-ar, 1.6);
+  flex-shrink: 0;
+}
+.workbench.fullscreen .br-canvas-wrap img,
+.workbench.fullscreen .br-canvas-wrap video {
+  width: 100%; height: 100%; object-fit: fill;
+}
+.workbench.fullscreen .br-meta-line,
+.workbench.fullscreen #brTipLine { display: none !important; }
 @media (max-width: 1020px) {
   .workbench {
     position: fixed; top: 0; right: 0; bottom: 0; width: min(94vw, 500px);
@@ -2617,7 +2645,10 @@ function paintBrowserFrame(base64, meta) {
   }
   const wrap = $('brCanvasWrap');
   const img = $('brShotImg');
-  if (!state.browser.shotBase64) {
+  const ar = (m.width && m.height) ? (m.width / m.height) : 1.6;
+  if (Number.isFinite(ar) && ar > 0.2 && ar < 5) wrap.style.setProperty('--br-ar', String(ar));
+  const isVideoLive = state.browser.takeover && (state.browser.takeoverMode === 'webrtc' || state.browser.takeoverMode === 'mse');
+  if (!state.browser.shotBase64 && !isVideoLive) {
     wrap.style.display = 'none';
     $('brEmptyHint').style.display = 'block';
     $('brMetaLine').style.display = 'none';
@@ -2630,7 +2661,7 @@ function paintBrowserFrame(base64, meta) {
   $('brTipLine').style.display = 'block';
   if (base64) img.src = `data:image/jpeg;base64,${base64}`;
   $('brMetaTitle').textContent = m.title || '无标题';
-  $('brMetaDim').textContent = `${m.width || 1440}×${m.height || 900} · Y:${m.scrollY || 0}/${m.scrollHeight || 900}`;
+  $('brMetaDim').textContent = `${m.width || 1280}×${m.height || 800} · Y:${m.scrollY || 0}/${m.scrollHeight || 800}`;
 }
 
 function applyBrowserShotPayload(d) {
@@ -3153,33 +3184,80 @@ function getKeyModifiers(e) {
   });
 })();
 
+function syncBrowserTabResponseInTakeover(d) {
+  if (!d || !d.ok) return;
+  if (Array.isArray(d.tabs)) state.browser.tabs = d.tabs;
+  if (d.targetId) state.browser.targetId = d.targetId;
+  $('chromePillText').textContent = `Chrome · ${state.browser.tabs.length} 标签`;
+  renderBrowserTabs();
+  if (d.meta) {
+    paintBrowserFrame('', d.meta);
+  } else {
+    const activeTab = (state.browser.tabs || []).find((t) => t.id === state.browser.targetId);
+    if (activeTab && document.activeElement !== $('brUrlInput') && activeTab.url) {
+      $('brUrlInput').value = activeTab.url;
+    }
+  }
+}
+
+function rebindBrowserTargetSeamless() {
+  if (!state.browser.takeover) return;
+  // WebRTC/MSE streams Xvfb :99 continuously — only rebind the lightweight CDP control WS!
+  openBrowserControlWs();
+  if (state.browser.takeoverMode === 'cdp') {
+    if (state.browser.streamAbort) { try { state.browser.streamAbort.abort(); } catch {} state.browser.streamAbort = null; }
+    startCdpScreencastFallback();
+  }
+  setTimeout(() => focusRemoteKeyboard(), 40);
+}
+
+$('brVideo')?.addEventListener('loadedmetadata', () => {
+  const v = $('brVideo');
+  const wrap = $('brCanvasWrap');
+  if (v && wrap && v.videoWidth && v.videoHeight) {
+    wrap.style.setProperty('--br-ar', String(v.videoWidth / v.videoHeight));
+  }
+});
+
 window.selectBrowserTab = async (id) => {
-  const wasLive = state.browser.takeover;
-  if (wasLive) stopBrowserTakeover(false);
+  if (id === state.browser.targetId && state.browser.takeover) return;
   state.browser.targetId = id;
+  renderBrowserTabs();
+  const matched = (state.browser.tabs || []).find((t) => t.id === id);
+  if (matched && document.activeElement !== $('brUrlInput') && matched.url) $('brUrlInput').value = matched.url;
   const r = await fetch('./api/browser/tab', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'activate', targetId: id }) });
   const d = await r.json().catch(() => null);
-  if (d?.ok) applyBrowserShotPayload(d);
-  if (wasLive) startBrowserTakeover();
+  if (state.browser.takeover) {
+    if (d?.ok) syncBrowserTabResponseInTakeover(d);
+    rebindBrowserTargetSeamless();
+  } else if (d?.ok) {
+    applyBrowserShotPayload(d);
+  }
 };
 window.browserNewTab = async () => {
   const url = prompt('打开新标签页网址（留空打开空白页）：', 'https://') ?? null;
   if (url === null) return;
-  const wasLive = state.browser.takeover;
-  if (wasLive) stopBrowserTakeover(false);
   const clean = url.trim() === 'https://' || !url.trim() ? 'about:blank' : url.trim();
   const r = await fetch('./api/browser/tab', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'new', url: clean }) });
   const d = await r.json().catch(() => null);
-  if (d?.ok) applyBrowserShotPayload(d); else showToast(d?.error || '新建失败', 3000, true);
-  if (wasLive) startBrowserTakeover();
+  if (!d?.ok) { showToast(d?.error || '新建失败', 3000, true); return; }
+  if (state.browser.takeover) {
+    syncBrowserTabResponseInTakeover(d);
+    rebindBrowserTargetSeamless();
+  } else {
+    applyBrowserShotPayload(d);
+  }
 };
 window.browserCloseTab = async (id) => {
-  const wasLive = state.browser.takeover;
-  if (wasLive) stopBrowserTakeover(false);
   const r = await fetch('./api/browser/tab', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'close', targetId: id }) });
   const d = await r.json().catch(() => null);
-  if (d?.ok) applyBrowserShotPayload(d);
-  if (wasLive && state.browser.tabs.length) startBrowserTakeover();
+  if (state.browser.takeover) {
+    if (d?.ok) syncBrowserTabResponseInTakeover(d);
+    if (!state.browser.tabs.length) stopBrowserTakeover(false);
+    else rebindBrowserTargetSeamless();
+  } else if (d?.ok) {
+    applyBrowserShotPayload(d);
+  }
 };
 window.browserTabAction = async (action) => {
   const r = await fetch('./api/browser/tab', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, targetId: state.browser.targetId }) });
