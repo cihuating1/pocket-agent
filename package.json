@@ -1,12 +1,13 @@
 {
   "name": "agy-workbench",
   "version": "1.0.0",
-  "description": "Zero-dependency, mobile-first web workbench for Antigravity CLI with live Chrome CDP browser control, artifact/file preview, message queue, and Cmd+K command palette.",
+  "description": "Zero-dependency, mobile-first web workbench for Antigravity, Claude Code, Codex, and Gemini CLIs with WebRTC/H.264 live browser takeover, artifact preview, message queueing, and Cmd+K palette.",
   "type": "module",
   "main": "server.mjs",
   "scripts": {
     "start": "node server.mjs",
-    "check": "node --check server.mjs && node --check adapters/agy.mjs"
+    "check": "node --check server.mjs && node --check adapters/index.mjs && node --check adapters/agy.mjs && node --check adapters/claude.mjs && node --check adapters/codex.mjs && node --check adapters/gemini.mjs",
+    "test": "node --test tests/*.test.mjs"
   },
   "engines": {
     "node": ">=22.0.0"
@@ -14,9 +15,12 @@
   "license": "MIT",
   "keywords": [
     "antigravity",
+    "claude-code",
+    "codex-cli",
+    "gemini-cli",
     "ai-agent",
     "web-ui",
-    "self-hosted",
+    "webrtc",
     "chrome-cdp",
     "zero-dependency",
     "mobile-first"

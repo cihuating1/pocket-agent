@@ -2,6 +2,7 @@
   "port": 3296,
   "host": "127.0.0.1",
   "appTitle": "Antigravity Workbench",
+  "adapter": "agy",
   "cliBin": "agy",
   "workdir": ".",
   "addDirs": [],
@@ -21,7 +22,7 @@
   "slashCommands": [
     { "cmd": "/status", "label": "System Status", "desc": "Inspect host CPU, memory, and disk usage", "prompt": "Check the current host CPU, memory, and disk usage and summarize concisely." },
     { "cmd": "/compact", "label": "Compact Context", "desc": "Summarize and start a fresh 0% context session", "action": "compact" },
-    { "cmd": "/browser", "label": "Live Browser", "desc": "Open the Chrome CDP live browser workbench", "action": "open_browser" },
+    { "cmd": "/browser", "label": "Live Browser", "desc": "Open the live browser workbench", "action": "open_browser" },
     { "cmd": "/files", "label": "Files & Artifacts", "desc": "Open the session artifacts & workspace file browser", "action": "open_files" }
   ]
 }

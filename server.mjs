@@ -5,7 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_MODELS, buildCliArgs, buildCliEnv, syncCliModels } from './adapters/agy.mjs';
+import { getAdapter, listAdapters } from './adapters/index.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -20,11 +20,14 @@ function loadConfig() {
     console.error('[config load error]', err?.message || err);
   }
   const workdir = path.resolve(process.env.AGY_WORKDIR || fileCfg.workdir || process.cwd());
+  const adapterId = String(process.env.AGY_ADAPTER || fileCfg.adapter || 'agy').toLowerCase().trim();
+  const adapter = getAdapter(adapterId);
   return {
     port: Number(process.env.AGY_WEB_PORT || fileCfg.port || 3296),
     host: process.env.AGY_WEB_HOST || fileCfg.host || '127.0.0.1',
     appTitle: process.env.AGY_APP_TITLE || fileCfg.appTitle || 'Antigravity Workbench',
-    cliBin: process.env.AGY_BIN || fileCfg.cliBin || 'agy',
+    adapter: adapter.id,
+    cliBin: process.env.AGY_BIN || fileCfg.cliBin || adapter.defaultBin,
     workdir,
     addDirs: Array.isArray(fileCfg.addDirs) ? fileCfg.addDirs.map((d) => path.resolve(d)) : [],
     proxyUrl: process.env.AGY_PROXY ?? fileCfg.proxyUrl ?? '',
@@ -32,7 +35,7 @@ function loadConfig() {
     brainDir: process.env.AGY_BRAIN_DIR || fileCfg.brainDir || path.join(process.env.HOME || '', '.gemini/antigravity-cli/brain'),
     cdpUrl: process.env.AGY_CDP_URL ?? fileCfg.cdpUrl ?? 'http://127.0.0.1:9222',
     go2rtcUrl: process.env.AGY_GO2RTC_URL ?? fileCfg.go2rtcUrl ?? '',
-    defaultModel: process.env.AGY_DEFAULT_MODEL || fileCfg.defaultModel || 'gemini-4-carbon-medium',
+    defaultModel: process.env.AGY_DEFAULT_MODEL || fileCfg.defaultModel || adapter.defaultModel,
     systemPromptPrefix: Array.isArray(fileCfg.systemPromptPrefix) && fileCfg.systemPromptPrefix.length
       ? fileCfg.systemPromptPrefix
       : ['You are replying in Antigravity Web Workbench (Markdown, tables, code blocks, and live workbench panels are supported). Keep responses clear and concise.'],
@@ -45,6 +48,7 @@ function loadConfig() {
 }
 
 const CONFIG = loadConfig();
+const ACTIVE_ADAPTER = getAdapter(CONFIG.adapter);
 const PORT = CONFIG.port;
 const HOST = CONFIG.host;
 
@@ -109,16 +113,16 @@ try {
 
 function getAvailableModels() {
   if (CONFIG.models) return CONFIG.models;
-  if (modelsCache?.models?.length) return modelsCache.models;
-  return DEFAULT_MODELS;
+  if (modelsCache?.adapter === ACTIVE_ADAPTER.id && modelsCache?.models?.length) return modelsCache.models;
+  return ACTIVE_ADAPTER.defaultModels;
 }
 
 function runSyncModels() {
   if (modelsSyncingPromise) return modelsSyncingPromise;
-  modelsSyncingPromise = syncCliModels(CONFIG).then((res) => {
+  modelsSyncingPromise = ACTIVE_ADAPTER.syncModels(CONFIG).then((res) => {
     modelsSyncingPromise = null;
     if (res.ok && res.models?.length) {
-      modelsCache = { fetchedAt: Date.now(), models: res.models };
+      modelsCache = { adapter: ACTIVE_ADAPTER.id, fetchedAt: Date.now(), models: res.models };
       try {
         const tmp = `${MODELS_CACHE_FILE}.tmp`;
         fs.writeFileSync(tmp, JSON.stringify(modelsCache, null, 2));
@@ -231,7 +235,7 @@ function refreshQuota() {
   quotaRefreshingPromise = new Promise((resolve) => {
     const child = spawn('python3', [FETCH_QUOTA_PY], {
       cwd: CONFIG.workdir,
-      env: { ...buildCliEnv(CONFIG), AGY_BIN: CONFIG.cliBin, AGY_WORKDIR: CONFIG.workdir, AGY_PROXY: CONFIG.proxyUrl },
+      env: { ...ACTIVE_ADAPTER.buildEnv(CONFIG), AGY_BIN: CONFIG.cliBin, AGY_WORKDIR: CONFIG.workdir, AGY_PROXY: CONFIG.proxyUrl },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
     let out = ''; let err = '';
@@ -655,10 +659,10 @@ function classifyToolCategory(toolName, params) {
 
 function startCliRun(session, userMsg, assistantMsg, modelId, inheritedClients = null) {
   const prompt = buildPrompt(userMsg.text, userMsg.attachments);
-  const args = buildCliArgs({ prompt, config: CONFIG, uploadsDir: UPLOADS_DIR, modelId, conversationId: session.agyConversationId });
+  const args = ACTIVE_ADAPTER.buildArgs({ prompt, config: CONFIG, uploadsDir: UPLOADS_DIR, modelId, conversationId: session.agyConversationId });
   const child = spawn(CONFIG.cliBin, args, {
     cwd: CONFIG.workdir,
-    env: buildCliEnv(CONFIG),
+    env: ACTIVE_ADAPTER.buildEnv(CONFIG),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
 
@@ -681,67 +685,54 @@ function startCliRun(session, userMsg, assistantMsg, modelId, inheritedClients =
     if (!trimmed || !trimmed.startsWith('{')) return;
     let obj; try { obj = JSON.parse(trimmed); } catch { return; }
 
-    const convId = obj.conversation_id || obj.step_update?.conversation_id || obj.result?.conversation_id;
-    if (convId && session.agyConversationId !== convId) {
-      session.agyConversationId = convId; saveStoreSoon();
-      broadcastEvent(run, { type: 'conv_id', sessionId: session.id, agyConversationId: convId });
-    }
-
-    if (obj.event === 'step_update' && obj.step_update) {
-      const su = obj.step_update;
-      const idx = su.step_index;
-      if (su.step_type === 'agent_response') {
-        if (su.usage && (su.usage.input_tokens || su.usage.cache_read_tokens)) {
-          session.contextUsage = buildContextUsage(su.usage.input_tokens, su.usage.cache_read_tokens, su.usage.output_tokens, modelId || session.model);
-          saveStoreSoon();
-          broadcastEvent(run, { type: 'context_usage', sessionId: session.id, contextUsage: session.contextUsage });
+    for (const ev of ACTIVE_ADAPTER.parseEvent(obj)) {
+      if (ev.type === 'session_id' && ev.id && session.agyConversationId !== ev.id) {
+        session.agyConversationId = ev.id; saveStoreSoon();
+        broadcastEvent(run, { type: 'conv_id', sessionId: session.id, agyConversationId: ev.id });
+      } else if (ev.type === 'usage') {
+        session.contextUsage = buildContextUsage(ev.inputTokens, ev.cacheReadTokens, ev.outputTokens, modelId || session.model);
+        saveStoreSoon();
+        broadcastEvent(run, { type: 'context_usage', sessionId: session.id, contextUsage: session.contextUsage });
+      } else if (ev.type === 'text_delta' && ev.delta) {
+        const idx = ev.stepIndex ?? 0;
+        if (!run.stepTexts.has(idx) && assistantMsg.text.length > 0 && !assistantMsg.text.endsWith('\n')) {
+          assistantMsg.text += '\n\n';
+          broadcastEvent(run, { type: 'text_delta', sessionId: session.id, msgId: assistantMsg.id, delta: '\n\n' });
         }
-        if (typeof su.text_delta === 'string' && su.text_delta.length > 0) {
-          if (!run.stepTexts.has(idx) && assistantMsg.text.length > 0 && !assistantMsg.text.endsWith('\n')) {
-            assistantMsg.text += '\n\n';
-            broadcastEvent(run, { type: 'text_delta', sessionId: session.id, msgId: assistantMsg.id, delta: '\n\n' });
-          }
-          run.stepTexts.set(idx, (run.stepTexts.get(idx) || '') + su.text_delta);
-          assistantMsg.text += su.text_delta;
-          session.updatedAt = Date.now(); saveStoreSoon();
-          broadcastEvent(run, { type: 'text_delta', sessionId: session.id, msgId: assistantMsg.id, delta: su.text_delta });
-        }
-      } else if (su.step_type === 'tool') {
-        const tName = su.tool_name || su.tool_info?.name || 'tool';
-        const params = su.tool_info?.parameters || {};
-        if (tName === 'update_steps' && Array.isArray(params.steps)) {
-          assistantMsg.planSteps = params.steps.map((st) => ({ title: String(st?.title || ''), status: String(st?.status || 'pending') }));
-          session.updatedAt = Date.now(); saveStoreSoon();
-          broadcastEvent(run, { type: 'plan', sessionId: session.id, msgId: assistantMsg.id, steps: assistantMsg.planSteps });
-        }
-        const touched = extractTouchedFile(params);
-        if (touched) {
+        run.stepTexts.set(idx, (run.stepTexts.get(idx) || '') + ev.delta);
+        assistantMsg.text += ev.delta;
+        session.updatedAt = Date.now(); saveStoreSoon();
+        broadcastEvent(run, { type: 'text_delta', sessionId: session.id, msgId: assistantMsg.id, delta: ev.delta });
+      } else if (ev.type === 'plan' && Array.isArray(ev.steps)) {
+        assistantMsg.planSteps = ev.steps;
+        session.updatedAt = Date.now(); saveStoreSoon();
+        broadcastEvent(run, { type: 'plan', sessionId: session.id, msgId: assistantMsg.id, steps: assistantMsg.planSteps });
+      } else if (ev.type === 'tool') {
+        if (ev.filePath) {
           if (!Array.isArray(assistantMsg.touchedFiles)) assistantMsg.touchedFiles = [];
-          if (!assistantMsg.touchedFiles.includes(touched)) assistantMsg.touchedFiles.push(touched);
+          if (!assistantMsg.touchedFiles.includes(ev.filePath)) assistantMsg.touchedFiles.push(ev.filePath);
         }
-        const summary = params.toolSummary || summarizeToolParam(tName, params);
-        const category = classifyToolCategory(tName, params);
-        let toolRec = assistantMsg.tools.find((t) => t.stepIndex === idx);
+        const category = classifyToolCategory(ev.name, ev.params);
+        let toolRec = assistantMsg.tools.find((t) => t.stepIndex === ev.stepIndex);
         if (!toolRec) {
-          toolRec = { stepIndex: idx, name: tName, category, summary, filePath: touched || '', state: su.state || 'ACTIVE', duration: null, outputPreview: '' };
+          toolRec = { stepIndex: ev.stepIndex, name: ev.name || 'tool', category, summary: ev.summary || '', filePath: ev.filePath || '', state: ev.state || 'ACTIVE', duration: ev.duration, outputPreview: ev.error || ev.output || '' };
           assistantMsg.tools.push(toolRec);
         } else {
-          toolRec.state = su.state || toolRec.state;
-          toolRec.category = category;
-          if (summary && !toolRec.summary) toolRec.summary = summary;
-          if (touched && !toolRec.filePath) toolRec.filePath = touched;
+          if (ev.state) toolRec.state = ev.state;
+          if (ev.name && ev.name !== 'tool') toolRec.name = ev.name;
+          if (ev.summary && !toolRec.summary) toolRec.summary = ev.summary;
+          if (ev.filePath && !toolRec.filePath) toolRec.filePath = ev.filePath;
+          if (ev.duration != null) toolRec.duration = ev.duration;
+          if (ev.error) { toolRec.state = 'ERROR'; toolRec.outputPreview = ev.error; }
+          else if (ev.output) toolRec.outputPreview = ev.output;
         }
-        if (typeof su.duration_seconds === 'number') toolRec.duration = Number(su.duration_seconds.toFixed(2));
-        if (su.tool_info?.output) toolRec.outputPreview = String(su.tool_info.output).slice(0, 4000);
-        if (su.tool_info?.error) { toolRec.state = 'ERROR'; toolRec.outputPreview = String(su.tool_info.error).slice(0, 4000); }
         session.updatedAt = Date.now(); saveStoreSoon();
         broadcastEvent(run, { type: 'tool', sessionId: session.id, msgId: assistantMsg.id, tool: toolRec });
+      } else if (ev.type === 'result') {
+        if (ev.text && ev.text.trim() && !assistantMsg.text.trim()) assistantMsg.text = ev.text;
+        if (ev.usage) assistantMsg.usage = ev.usage;
+        if (typeof ev.duration === 'number') assistantMsg.duration = ev.duration;
       }
-    } else if (obj.event === 'result' && obj.result) {
-      const r = obj.result;
-      if (typeof r.response === 'string' && r.response.trim() && !assistantMsg.text.trim()) assistantMsg.text = r.response;
-      if (r.usage) assistantMsg.usage = r.usage;
-      if (typeof r.duration_seconds === 'number') assistantMsg.duration = Number(r.duration_seconds.toFixed(1));
     }
   };
 
@@ -868,6 +859,8 @@ const server = http.createServer(async (req, res) => {
       sendJson(res, 200, {
         ok: true,
         appTitle: CONFIG.appTitle,
+        adapter: ACTIVE_ADAPTER.id,
+        adapters: listAdapters(),
         models: getAvailableModels(),
         modelsSyncedAt: modelsCache?.fetchedAt || 0,
         defaultModel: store.defaultModel || CONFIG.defaultModel,

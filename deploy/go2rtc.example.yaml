@@ -1,0 +1,22 @@
+# Optional: On-demand WebRTC + MSE H.264 streamer for Live Browser Takeover
+# Uses 0% CPU and 0MB encoder RAM when idle; launches ffmpeg only during active takeover.
+# Run: go2rtc -config go2rtc.yaml
+
+api:
+  listen: "127.0.0.1:1984"
+
+rtsp:
+  listen: "127.0.0.1:8554"
+
+webrtc:
+  listen: ":8555"
+  candidates:
+    # Replace with your Tailscale IP or reachable server IP for direct UDP WebRTC:
+    - 100.x.y.z:8555
+    - stun:8555
+
+streams:
+  chrome:
+    - "exec:ffmpeg -hide_banner -loglevel error -f x11grab -draw_mouse 0 -framerate 25 -video_size 1280x800 -i :99.0 -c:v libx264 -preset ultrafast -tune zerolatency -profile:v baseline -level 3.1 -pix_fmt yuv420p -g 25 -keyint_min 25 -crf 25 -maxrate 1400k -bufsize 1400k -f rtsp {output}"
+  chrome_hd:
+    - "exec:ffmpeg -hide_banner -loglevel error -f x11grab -draw_mouse 0 -framerate 30 -video_size 1280x800 -i :99.0 -c:v libx264 -preset ultrafast -tune zerolatency -profile:v baseline -level 3.1 -pix_fmt yuv420p -g 30 -keyint_min 30 -crf 20 -maxrate 2600k -bufsize 2600k -f rtsp {output}"
