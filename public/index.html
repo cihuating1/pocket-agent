@@ -631,15 +631,45 @@ svg.ico.xs { width: 12.5px; height: 12.5px; }
 }
 .br-url-input:focus { border-color: var(--acc); }
 
+.br-mode-bar {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 6px 10px; border-bottom: 1px solid var(--border);
+  background: rgba(15, 19, 27, 0.92); flex-shrink: 0; font-size: 12px;
+}
+.br-mode-status {
+  display: inline-flex; align-items: center; gap: 6px; color: var(--text-soft); min-width: 0;
+}
+.br-mode-status .live-dot {
+  width: 7px; height: 7px; border-radius: 50%; background: var(--ok); flex-shrink: 0;
+}
+.br-mode-status.takeover .live-dot {
+  background: var(--danger); box-shadow: 0 0 8px var(--danger); animation: pulse 0.8s infinite alternate;
+}
+.br-mode-status.takeover { color: #ffb4bc; font-weight: 600; }
 .br-stage {
   flex: 1; overflow: auto; background: #06080d; display: flex; flex-direction: column;
   align-items: center; justify-content: flex-start; padding: 10px;
 }
 .br-canvas-wrap {
   position: relative; width: 100%; border-radius: 10px; overflow: hidden;
-  border: 1px solid var(--border-strong); background: #000; cursor: crosshair;
+  border: 1px solid var(--border-strong); background: #000; outline: none;
+  cursor: default; transition: border-color 0.16s, box-shadow 0.16s;
 }
-.br-canvas-wrap img { display: block; width: 100%; height: auto; user-select: none; }
+.br-canvas-wrap.live {
+  cursor: crosshair; touch-action: none;
+  border-color: rgba(94, 139, 255, 0.75);
+  box-shadow: 0 0 0 2px rgba(94, 139, 255, 0.2), 0 8px 28px rgba(0, 0, 0, 0.5);
+}
+.br-canvas-wrap img { display: block; width: 100%; height: auto; user-select: none; -webkit-user-drag: none; }
+.br-watch-overlay {
+  position: absolute; right: 10px; bottom: 10px;
+  background: rgba(9, 12, 18, 0.78); backdrop-filter: blur(6px);
+  border: 1px solid var(--border-strong); color: var(--text);
+  border-radius: 99px; padding: 5px 11px; font-size: 11.5px; font-weight: 500;
+  cursor: pointer; display: inline-flex; align-items: center; gap: 6px;
+}
+.br-watch-overlay:hover { border-color: var(--acc); background: rgba(21, 27, 38, 0.92); }
+.br-canvas-wrap.live .br-watch-overlay { display: none; }
 .click-ripple {
   position: absolute; width: 22px; height: 22px; border-radius: 50%;
   border: 2px solid var(--acc); background: rgba(94,139,255,0.32);
@@ -941,19 +971,39 @@ svg.ico.xs { width: 12.5px; height: 12.5px; }
         <input class="br-url-input" id="brUrlInput" placeholder="输入网址回车跳转…" autocomplete="off">
         <button class="btn sm primary" onclick="browserNavigate()">前往</button>
       </div>
+      <div class="br-mode-bar">
+        <div class="br-mode-status" id="brModeStatus">
+          <span class="live-dot"></span>
+          <span id="brModeText" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">观望中 · 每 3s 刷新</span>
+        </div>
+        <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+          <button class="btn sm" id="brAutoBtn" onclick="cycleBrowserAuto()" title="切换观望刷新频率">刷新:3s</button>
+          <button class="btn sm primary" id="brTakeoverBtn" onclick="toggleBrowserTakeover()">接管操控</button>
+        </div>
+      </div>
       <div class="br-stage" id="brStage">
-        <div style="margin:auto;text-align:center;color:var(--muted);font-size:13px;">点击下方「刷新」查看持久化浏览器实时画面</div>
+        <div class="br-canvas-wrap" id="brCanvasWrap" tabindex="0" style="display:none;">
+          <img id="brShotImg" alt="Live Chrome" draggable="false">
+          <button class="br-watch-overlay" onclick="event.stopPropagation();startBrowserTakeover()">点击接管 · 实时远程操控</button>
+        </div>
+        <div id="brEmptyHint" style="margin:auto;text-align:center;color:var(--muted);font-size:13px;">正在加载持久化浏览器画面…</div>
+        <div class="br-meta-line" id="brMetaLine" style="display:none;">
+          <span id="brMetaTitle" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;"></span>
+          <span id="brMetaDim" style="flex-shrink:0;"></span>
+        </div>
+        <div id="brTipLine" style="width:100%;margin-top:4px;font-size:11px;color:var(--muted);display:none;"></div>
       </div>
       <div class="br-controls">
         <div class="br-ctrl-row">
           <button class="btn sm" onclick="browserScroll(-500)"><span data-ico="arrowUp" data-ico-cls="xs"></span>上滚</button>
           <button class="btn sm" onclick="browserScroll(500)"><span data-ico="arrowDown" data-ico-cls="xs"></span>下滚</button>
-          <button class="btn sm" onclick="refreshBrowserShot()"><span data-ico="refresh" data-ico-cls="xs"></span>刷新</button>
-          <button class="btn sm" id="brAutoBtn" onclick="cycleBrowserAuto()">自动:关</button>
+          <button class="btn sm" onclick="refreshBrowserShot()"><span data-ico="refresh" data-ico-cls="xs"></span>抓帧</button>
+          <button class="btn sm" onclick="browserKey('Tab')">Tab</button>
+          <button class="btn sm" onclick="browserKey('Escape')">Esc</button>
           <button class="btn sm" onclick="openBrowserLightbox()">大图</button>
         </div>
-        <div class="br-ctrl-row">
-          <input class="br-type-input" id="brTypeInput" placeholder="向焦点输入框打字（回车提交）…">
+        <div class="br-ctrl-row" id="brTypeRow">
+          <input class="br-type-input" id="brTypeInput" placeholder="输入文字/密码发送到页面焦点（回车提交）…">
           <button class="btn sm primary" onclick="browserSendText(true)">输入↵</button>
           <button class="btn sm" onclick="browserKey('Backspace')" title="退格">⌫</button>
         </div>
@@ -1104,9 +1154,15 @@ const state = {
     targetId: '',
     shotBase64: '',
     meta: { width: 1440, height: 900, title: '', url: '', scrollY: 0, scrollHeight: 900 },
-    autoSec: 0,
+    autoSec: 3,
     timer: null,
     loading: false,
+    takeover: false,
+    streamId: '',
+    streamAbort: null,
+    frameCount: 0,
+    lastFpsTs: 0,
+    fps: 0,
   },
   files: { root: 'session', sub: '', preview: null, mdRendered: true },
   expandedCapsules: new Set(),
@@ -2398,6 +2454,7 @@ window.closeWorkbench = () => {
   $('workbench').classList.remove('open', 'fullscreen');
   $('wbResizer').classList.remove('show');
   renderWbFullBtn();
+  stopBrowserTakeover(false);
   stopBrowserAuto();
   syncWorkbenchButtons();
   syncBackdrop();
@@ -2413,8 +2470,16 @@ window.switchWorkbenchTab = (tab) => {
   if (tab === 'browser') $('wbBrowserBtn').classList.remove('has-activity');
   if (tab === 'files') $('wbFilesBtn').classList.remove('has-activity');
   syncWorkbenchButtons();
-  if (tab === 'browser') refreshBrowserShot();
-  else { stopBrowserAuto(); refreshFilesPane(); }
+  if (tab === 'browser') {
+    if (!state.browser.takeover) {
+      refreshBrowserShot();
+      startBrowserWatchTimer();
+    }
+  } else {
+    stopBrowserTakeover(false);
+    stopBrowserAuto();
+    refreshFilesPane();
+  }
 };
 
 function syncWorkbenchButtons() {
@@ -2447,40 +2512,83 @@ function renderBrowserTabs() {
   }).join('') + `<button class="btn sm" style="padding:3px 7px;flex-shrink:0;" onclick="browserNewTab()" title="新建标签页">${ico('plus', 'xs')}</button>`;
 }
 
+function updateBrowserModeUI() {
+  const live = state.browser.takeover;
+  const st = $('brModeStatus');
+  const txt = $('brModeText');
+  const btn = $('brTakeoverBtn');
+  const autoBtn = $('brAutoBtn');
+  const wrap = $('brCanvasWrap');
+  const tip = $('brTipLine');
+  st.classList.toggle('takeover', live);
+  wrap.classList.toggle('live', live);
+  autoBtn.style.display = live ? 'none' : 'inline-flex';
+  autoBtn.textContent = state.browser.autoSec > 0 ? `刷新:${state.browser.autoSec}s` : '刷新:手动';
+  if (live) {
+    txt.textContent = state.browser.fps > 0
+      ? `实时接管中 · ${state.browser.fps} FPS`
+      : '实时接管中 · 画面按需秒推';
+    btn.textContent = '结束接管';
+    btn.classList.remove('primary');
+    btn.style.background = 'rgba(248, 90, 106, 0.2)';
+    btn.style.borderColor = 'rgba(248, 90, 106, 0.5)';
+    btn.style.color = '#ff98a3';
+    tip.textContent = '已进入远程桌面模式：可直接点击/拖拽/滚轮/键盘打字与 Ctrl+V 粘贴；手机可点击与滑动滚屏。';
+  } else {
+    txt.textContent = state.browser.autoSec > 0
+      ? `观望模式 · 每 ${state.browser.autoSec}s 定时刷新`
+      : '观望模式 · 手动抓帧';
+    btn.textContent = '接管操控';
+    btn.classList.add('primary');
+    btn.style.background = '';
+    btn.style.borderColor = '';
+    btn.style.color = '';
+    tip.textContent = '当前为只读观望模式（防误触 Agent 操作），需要手动登录或操作网页时点「接管操控」。';
+  }
+}
+
+function paintBrowserFrame(base64, meta) {
+  if (meta) state.browser.meta = { ...state.browser.meta, ...meta };
+  if (base64) state.browser.shotBase64 = base64;
+  const m = state.browser.meta;
+  if (document.activeElement !== $('brUrlInput') && m.url) {
+    $('brUrlInput').value = m.url;
+  }
+  const wrap = $('brCanvasWrap');
+  const img = $('brShotImg');
+  if (!state.browser.shotBase64) {
+    wrap.style.display = 'none';
+    $('brEmptyHint').style.display = 'block';
+    $('brMetaLine').style.display = 'none';
+    $('brTipLine').style.display = 'none';
+    return;
+  }
+  wrap.style.display = 'block';
+  $('brEmptyHint').style.display = 'none';
+  $('brMetaLine').style.display = 'flex';
+  $('brTipLine').style.display = 'block';
+  if (base64) img.src = `data:image/jpeg;base64,${base64}`;
+  $('brMetaTitle').textContent = m.title || '无标题';
+  $('brMetaDim').textContent = `${m.width || 1440}×${m.height || 900} · Y:${m.scrollY || 0}/${m.scrollHeight || 900}`;
+}
+
 function applyBrowserShotPayload(d) {
   if (!d || !d.ok) return;
   if (Array.isArray(d.tabs)) state.browser.tabs = d.tabs;
   if (d.targetId) state.browser.targetId = d.targetId;
-  if (d.meta) state.browser.meta = d.meta;
-  if (d.imageBase64) state.browser.shotBase64 = d.imageBase64;
-  $('brUrlInput').value = d.meta?.url || '';
   $('chromePillText').textContent = `Chrome · ${state.browser.tabs.length} 标签`;
   renderBrowserTabs();
-
-  const stage = $('brStage');
-  if (!state.browser.shotBase64) {
-    stage.innerHTML = '<div style="margin:auto;color:var(--muted);font-size:13px;">暂无画面，请刷新或新建标签页</div>';
-    return;
-  }
-  const m = state.browser.meta;
-  stage.innerHTML = `
-    <div class="br-canvas-wrap" id="brCanvasWrap" onclick="onBrowserCanvasClick(event)">
-      <img id="brShotImg" src="data:image/jpeg;base64,${state.browser.shotBase64}" alt="Live Chrome">
-    </div>
-    <div class="br-meta-line">
-      <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escHtml(m.title || '无标题')}</span>
-      <span style="flex-shrink:0;">${m.width}×${m.height} · Y:${m.scrollY}/${m.scrollHeight}</span>
-    </div>
-    <div style="width:100%;margin-top:4px;font-size:11px;color:var(--muted);">点击画面任意位置即可直接代点网页元素</div>`;
+  paintBrowserFrame(d.imageBase64, d.meta);
+  updateBrowserModeUI();
 }
 
 window.refreshBrowserShot = async (silent = false) => {
-  if (state.browser.loading) return;
+  if (state.browser.loading || state.browser.takeover) return;
   state.browser.loading = true;
   try {
     const r = await fetch('./api/browser/screenshot', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ targetId: state.browser.targetId, quality: 72 }),
+      body: JSON.stringify({ targetId: state.browser.targetId, quality: 70 }),
     });
     const d = await r.json();
     if (!d.ok) { if (!silent) showToast(d.error || '浏览器截屏失败', 3000, true); return; }
@@ -2489,55 +2597,330 @@ window.refreshBrowserShot = async (silent = false) => {
   finally { state.browser.loading = false; }
 };
 
+function startBrowserWatchTimer() {
+  stopBrowserAuto();
+  updateBrowserModeUI();
+  if (state.browser.takeover || state.browser.autoSec <= 0) return;
+  state.browser.timer = setInterval(() => {
+    if (state.wbOpen && state.wbTab === 'browser' && !state.browser.takeover && document.visibilityState === 'visible') {
+      refreshBrowserShot(true);
+    }
+  }, state.browser.autoSec * 1000);
+}
+
+function stopBrowserAuto() {
+  if (state.browser.timer) { clearInterval(state.browser.timer); state.browser.timer = null; }
+}
+
+window.cycleBrowserAuto = () => {
+  const order = [3, 5, 2, 0];
+  const idx = order.indexOf(state.browser.autoSec);
+  state.browser.autoSec = order[(idx + 1) % order.length];
+  startBrowserWatchTimer();
+};
+
+window.toggleBrowserTakeover = () => {
+  if (state.browser.takeover) stopBrowserTakeover(true);
+  else startBrowserTakeover();
+};
+
+window.startBrowserTakeover = async () => {
+  stopBrowserAuto();
+  if (state.browser.streamAbort) { try { state.browser.streamAbort.abort(); } catch {} }
+  const ac = new AbortController();
+  state.browser.takeover = true;
+  state.browser.streamId = '';
+  state.browser.streamAbort = ac;
+  state.browser.frameCount = 0;
+  state.browser.lastFpsTs = Date.now();
+  state.browser.fps = 0;
+  updateBrowserModeUI();
+  setTimeout(() => $('brCanvasWrap')?.focus(), 40);
+
+  const qs = new URLSearchParams({ quality: '64' });
+  if (state.browser.targetId) qs.set('targetId', state.browser.targetId);
+
+  try {
+    const resp = await fetch(`./api/browser/stream?${qs.toString()}`, { signal: ac.signal, cache: 'no-store' });
+    if (!resp.ok || !resp.headers.get('content-type')?.includes('text/event-stream')) {
+      const err = await resp.json().catch(() => ({}));
+      throw new Error(err.error || `HTTP ${resp.status}`);
+    }
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      const parts = buf.split('\n\n');
+      buf = parts.pop() || '';
+      for (const part of parts) {
+        const line = part.split('\n').find((l) => l.startsWith('data: '));
+        if (!line) continue;
+        let ev; try { ev = JSON.parse(line.slice(6)); } catch { continue; }
+        if (ev.type === 'ready') {
+          state.browser.streamId = ev.streamId || '';
+          if (ev.targetId) state.browser.targetId = ev.targetId;
+          if (Array.isArray(ev.tabs)) { state.browser.tabs = ev.tabs; renderBrowserTabs(); }
+        } else if (ev.type === 'frame' && ev.data) {
+          state.browser.frameCount++;
+          const now = Date.now();
+          if (now - state.browser.lastFpsTs >= 1000) {
+            state.browser.fps = Math.round((state.browser.frameCount * 1000) / (now - state.browser.lastFpsTs));
+            state.browser.frameCount = 0;
+            state.browser.lastFpsTs = now;
+            updateBrowserModeUI();
+          }
+          paintBrowserFrame(ev.data, ev.meta);
+        } else if (ev.type === 'meta' && ev.meta) {
+          paintBrowserFrame('', ev.meta);
+        } else if (ev.type === 'tabs' && Array.isArray(ev.tabs)) {
+          state.browser.tabs = ev.tabs;
+          $('chromePillText').textContent = `Chrome · ${ev.tabs.length} 标签`;
+          renderBrowserTabs();
+        } else if (ev.type === 'error') {
+          showToast(ev.error || '实时流中断', 3000, true);
+        }
+      }
+    }
+  } catch (err) {
+    if (err?.name !== 'AbortError') {
+      showToast(`实时接管已断开：${err?.message || err}`, 3000, true);
+    }
+  } finally {
+    if (state.browser.streamAbort === ac) {
+      state.browser.takeover = false;
+      state.browser.streamId = '';
+      state.browser.streamAbort = null;
+      state.browser.fps = 0;
+      updateBrowserModeUI();
+      if (state.wbOpen && state.wbTab === 'browser') startBrowserWatchTimer();
+    }
+  }
+};
+
+window.stopBrowserTakeover = (resumeWatch = true) => {
+  const wasLive = state.browser.takeover;
+  state.browser.takeover = false;
+  state.browser.streamId = '';
+  state.browser.fps = 0;
+  if (state.browser.streamAbort) {
+    try { state.browser.streamAbort.abort(); } catch {}
+    state.browser.streamAbort = null;
+  }
+  updateBrowserModeUI();
+  if (wasLive && resumeWatch && state.wbOpen && state.wbTab === 'browser') {
+    refreshBrowserShot(true);
+    startBrowserWatchTimer();
+  }
+};
+
+function sendFastBrowserInput(payload) {
+  fetch('./api/browser/input', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      streamId: state.browser.streamId,
+      targetId: state.browser.targetId,
+      ...payload,
+    }),
+  }).catch(() => {});
+}
+
+function getCanvasRemoteCoords(clientX, clientY) {
+  const img = $('brShotImg');
+  if (!img) return null;
+  const rect = img.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  const rx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  const ry = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+  return {
+    x: Math.round(rx * (state.browser.meta.width || 1440)),
+    y: Math.round(ry * (state.browser.meta.height || 900)),
+    localX: clientX - rect.left,
+    localY: clientY - rect.top,
+  };
+}
+
+function getKeyModifiers(e) {
+  return (e.altKey ? 1 : 0) | (e.ctrlKey ? 2 : 0) | (e.metaKey ? 4 : 0) | (e.shiftKey ? 8 : 0);
+}
+
+// Remote Desktop Pointer / Wheel / Touch / Keyboard handlers on #brCanvasWrap
+(function bindRemoteDesktopCanvas() {
+  const wrap = $('brCanvasWrap');
+  let lastMoveTs = 0;
+  let pointerDown = false;
+  let touchStartY = null;
+  let touchMoved = false;
+
+  wrap.addEventListener('pointerdown', (e) => {
+    if (!state.browser.takeover) return;
+    if (e.pointerType === 'touch') return; // handled by touch listeners for smooth mobile scroll vs tap
+    e.preventDefault();
+    wrap.focus();
+    const pos = getCanvasRemoteCoords(e.clientX, e.clientY);
+    if (!pos) return;
+    pointerDown = true;
+    const btn = e.button === 2 ? 'right' : (e.button === 1 ? 'middle' : 'left');
+    const rip = document.createElement('div');
+    rip.className = 'click-ripple'; rip.style.left = `${pos.localX}px`; rip.style.top = `${pos.localY}px`;
+    wrap.appendChild(rip); setTimeout(() => rip.remove(), 450);
+    sendFastBrowserInput({ type: 'mousedown', x: pos.x, y: pos.y, button: btn, clickCount: e.detail || 1, buttons: e.buttons, modifiers: getKeyModifiers(e) });
+  });
+
+  wrap.addEventListener('pointerup', (e) => {
+    if (!state.browser.takeover || e.pointerType === 'touch') return;
+    e.preventDefault();
+    pointerDown = false;
+    const pos = getCanvasRemoteCoords(e.clientX, e.clientY);
+    if (!pos) return;
+    const btn = e.button === 2 ? 'right' : (e.button === 1 ? 'middle' : 'left');
+    sendFastBrowserInput({ type: 'mouseup', x: pos.x, y: pos.y, button: btn, clickCount: e.detail || 1, modifiers: getKeyModifiers(e) });
+  });
+
+  wrap.addEventListener('pointermove', (e) => {
+    if (!state.browser.takeover || e.pointerType === 'touch') return;
+    const now = Date.now();
+    if (now - lastMoveTs < 55) return;
+    lastMoveTs = now;
+    const pos = getCanvasRemoteCoords(e.clientX, e.clientY);
+    if (!pos) return;
+    sendFastBrowserInput({ type: 'mousemove', x: pos.x, y: pos.y, buttons: pointerDown ? (e.buttons || 1) : 0, modifiers: getKeyModifiers(e) });
+  });
+
+  wrap.addEventListener('contextmenu', (e) => { if (state.browser.takeover) e.preventDefault(); });
+
+  wrap.addEventListener('wheel', (e) => {
+    if (!state.browser.takeover) return;
+    e.preventDefault();
+    const pos = getCanvasRemoteCoords(e.clientX, e.clientY) || { x: 720, y: 450 };
+    sendFastBrowserInput({ type: 'wheel', x: pos.x, y: pos.y, deltaX: e.deltaX, deltaY: e.deltaY, modifiers: getKeyModifiers(e) });
+  }, { passive: false });
+
+  // Mobile touch: tap = click, vertical swipe = smooth remote scroll
+  wrap.addEventListener('touchstart', (e) => {
+    if (!state.browser.takeover || e.touches.length !== 1) return;
+    touchStartY = e.touches[0].clientY;
+    touchMoved = false;
+  }, { passive: true });
+
+  wrap.addEventListener('touchmove', (e) => {
+    if (!state.browser.takeover || e.touches.length !== 1 || touchStartY === null) return;
+    const dy = touchStartY - e.touches[0].clientY;
+    if (Math.abs(dy) > 14) {
+      touchMoved = true;
+      touchStartY = e.touches[0].clientY;
+      const pos = getCanvasRemoteCoords(e.touches[0].clientX, e.touches[0].clientY) || { x: 720, y: 450 };
+      sendFastBrowserInput({ type: 'wheel', x: pos.x, y: pos.y, deltaX: 0, deltaY: Math.round(dy * 2.2) });
+    }
+  }, { passive: true });
+
+  wrap.addEventListener('touchend', (e) => {
+    if (!state.browser.takeover) return;
+    if (!touchMoved && e.changedTouches.length === 1) {
+      const t = e.changedTouches[0];
+      const pos = getCanvasRemoteCoords(t.clientX, t.clientY);
+      if (pos) {
+        const rip = document.createElement('div');
+        rip.className = 'click-ripple'; rip.style.left = `${pos.localX}px`; rip.style.top = `${pos.localY}px`;
+        wrap.appendChild(rip); setTimeout(() => rip.remove(), 450);
+        sendFastBrowserInput({ type: 'click', x: pos.x, y: pos.y, button: 'left', clickCount: 1 });
+      }
+    }
+    touchStartY = null;
+    touchMoved = false;
+  });
+
+  // Direct keyboard control when canvas is focused in Takeover Mode
+  wrap.addEventListener('keydown', (e) => {
+    if (!state.browser.takeover) return;
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'v') return; // let paste event handle it cleanly
+    e.preventDefault();
+    e.stopPropagation();
+    sendFastBrowserInput({
+      type: 'keydown',
+      key: e.key,
+      code: e.code,
+      keyCode: e.keyCode || 0,
+      modifiers: getKeyModifiers(e),
+    });
+  });
+
+  wrap.addEventListener('keyup', (e) => {
+    if (!state.browser.takeover) return;
+    e.preventDefault();
+    e.stopPropagation();
+    sendFastBrowserInput({
+      type: 'keyup',
+      key: e.key,
+      code: e.code,
+      keyCode: e.keyCode || 0,
+      modifiers: getKeyModifiers(e),
+    });
+  });
+
+  wrap.addEventListener('paste', (e) => {
+    if (!state.browser.takeover) return;
+    const text = e.clipboardData?.getData('text');
+    if (text) {
+      e.preventDefault();
+      e.stopPropagation();
+      sendFastBrowserInput({ type: 'text', text, pressEnter: false });
+    }
+  });
+})();
+
 window.selectBrowserTab = async (id) => {
+  const wasLive = state.browser.takeover;
+  if (wasLive) stopBrowserTakeover(false);
   state.browser.targetId = id;
   const r = await fetch('./api/browser/tab', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'activate', targetId: id }) });
   const d = await r.json().catch(() => null);
   if (d?.ok) applyBrowserShotPayload(d);
+  if (wasLive) startBrowserTakeover();
 };
 window.browserNewTab = async () => {
   const url = prompt('打开新标签页网址（留空打开空白页）：', 'https://') ?? null;
   if (url === null) return;
+  const wasLive = state.browser.takeover;
+  if (wasLive) stopBrowserTakeover(false);
   const clean = url.trim() === 'https://' || !url.trim() ? 'about:blank' : url.trim();
   const r = await fetch('./api/browser/tab', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'new', url: clean }) });
   const d = await r.json().catch(() => null);
   if (d?.ok) applyBrowserShotPayload(d); else showToast(d?.error || '新建失败', 3000, true);
+  if (wasLive) startBrowserTakeover();
 };
 window.browserCloseTab = async (id) => {
+  const wasLive = state.browser.takeover;
+  if (wasLive) stopBrowserTakeover(false);
   const r = await fetch('./api/browser/tab', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action: 'close', targetId: id }) });
   const d = await r.json().catch(() => null);
   if (d?.ok) applyBrowserShotPayload(d);
+  if (wasLive && state.browser.tabs.length) startBrowserTakeover();
 };
 window.browserTabAction = async (action) => {
   const r = await fetch('./api/browser/tab', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ action, targetId: state.browser.targetId }) });
   const d = await r.json().catch(() => null);
-  if (d?.ok) applyBrowserShotPayload(d);
+  if (d?.ok && !state.browser.takeover) applyBrowserShotPayload(d);
 };
 window.browserNavigate = async () => {
   const url = $('brUrlInput').value.trim();
   if (!url) return;
-  showToast('正在加载网页…', 1600);
+  showToast('正在加载网页…', 1500);
   const r = await fetch('./api/browser/navigate', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetId: state.browser.targetId, url }) });
   const d = await r.json().catch(() => null);
-  if (d?.ok) applyBrowserShotPayload(d); else showToast(d?.error || '跳转失败', 3000, true);
+  if (d?.ok && !state.browser.takeover) applyBrowserShotPayload(d);
+  else if (!d?.ok) showToast(d?.error || '跳转失败', 3000, true);
 };
 $('brUrlInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') browserNavigate(); });
 
-window.onBrowserCanvasClick = async (ev) => {
-  const img = $('brShotImg'); const wrap = $('brCanvasWrap');
-  if (!img || !wrap) return;
-  const rect = img.getBoundingClientRect();
-  if (!rect.width || !rect.height) return;
-  const realX = Math.round(((ev.clientX - rect.left) / rect.width) * (state.browser.meta.width || 1440));
-  const realY = Math.round(((ev.clientY - rect.top) / rect.height) * (state.browser.meta.height || 900));
-  const rip = document.createElement('div');
-  rip.className = 'click-ripple'; rip.style.left = `${ev.clientX - rect.left}px`; rip.style.top = `${ev.clientY - rect.top}px`;
-  wrap.appendChild(rip); setTimeout(() => rip.remove(), 600);
-  const r = await fetch('./api/browser/interact', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetId: state.browser.targetId, action: 'click', x: realX, y: realY }) });
-  const d = await r.json().catch(() => null);
-  if (d?.ok) applyBrowserShotPayload(d);
-};
 window.browserScroll = async (deltaY) => {
+  if (state.browser.takeover) {
+    sendFastBrowserInput({ type: 'wheel', x: 720, y: 450, deltaX: 0, deltaY });
+    return;
+  }
   const r = await fetch('./api/browser/interact', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetId: state.browser.targetId, action: 'scroll', deltaY }) });
   const d = await r.json().catch(() => null);
   if (d?.ok) applyBrowserShotPayload(d);
@@ -2545,32 +2928,26 @@ window.browserScroll = async (deltaY) => {
 window.browserSendText = async (pressEnter = true) => {
   const text = $('brTypeInput').value; if (!text) return;
   $('brTypeInput').value = '';
+  if (state.browser.takeover) {
+    sendFastBrowserInput({ type: 'text', text, pressEnter });
+    return;
+  }
   const r = await fetch('./api/browser/interact', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetId: state.browser.targetId, action: 'type', text, pressEnter }) });
   const d = await r.json().catch(() => null);
   if (d?.ok) applyBrowserShotPayload(d);
 };
 $('brTypeInput').addEventListener('keydown', (e) => { if (e.key === 'Enter') browserSendText(true); });
 window.browserKey = async (key) => {
+  if (state.browser.takeover) {
+    sendFastBrowserInput({ type: 'keydown', key, code: key });
+    sendFastBrowserInput({ type: 'keyup', key, code: key });
+    return;
+  }
   const r = await fetch('./api/browser/interact', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ targetId: state.browser.targetId, action: 'key', key }) });
   const d = await r.json().catch(() => null);
   if (d?.ok) applyBrowserShotPayload(d);
 };
 window.openBrowserLightbox = () => { if (state.browser.shotBase64) previewImg(`data:image/jpeg;base64,${state.browser.shotBase64}`); };
-function stopBrowserAuto() {
-  if (state.browser.timer) { clearInterval(state.browser.timer); state.browser.timer = null; }
-  state.browser.autoSec = 0;
-  if ($('brAutoBtn')) $('brAutoBtn').textContent = '自动:关';
-}
-window.cycleBrowserAuto = () => {
-  const next = state.browser.autoSec === 0 ? 2 : (state.browser.autoSec === 2 ? 5 : 0);
-  stopBrowserAuto(); state.browser.autoSec = next;
-  $('brAutoBtn').textContent = next ? `自动:${next}s` : '自动:关';
-  if (next > 0) {
-    state.browser.timer = setInterval(() => {
-      if (state.wbOpen && state.wbTab === 'browser' && document.visibilityState === 'visible') refreshBrowserShot(true);
-    }, next * 1000);
-  }
-};
 
 // --- Files & Artifacts ---
 function renderFilesRootsBar() {

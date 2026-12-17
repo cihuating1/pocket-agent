@@ -11,7 +11,7 @@
 - **零依赖、零构建（Zero-Dep & Zero-Build）**：纯原生 Node.js（`>= 22`，使用原生 `WebSocket` 与 `fetch`）+ 单文件前端 HTML/CSS/JS，常驻内存 ~30MB，`node server.mjs` 即开即用。
 - **商业级暗色阅读体验**：AI 回复采用去气泡全宽流式排版、统一 1.5px 线性 SVG 图标、悬浮胶囊输入框与智能回底按钮（流式输出不抢滚动条）。
 - **Agent 实时工作台（桌面可拖拽分屏 + 手机抽屉 + 一键全屏）**：
-  - **🌐 Live Browser（Chrome CDP）**：直连本地或容器化的 Headless Chromium（`:9222`），免 VNC/RDP 即可在手机上实时看网页截屏、切换/新建标签、点击截图坐标代点网页、滚屏与输入文字。
+  - **🌐 Live Browser（Chrome CDP 观望 + 实时远程桌面接管）**：直连本地或容器化的 Headless Chromium（`:9222`），**观望模式**自动低功耗定时刷新防误触，点击 **「接管操控」** 即开启基于 `Page.startScreencast` 的免 VNC 实时流与低延迟鼠标/滚轮/键盘/粘贴操控。
   - **📁 Artifacts & Workspace Files**：自动聚合本会话产物、Agent 读改文件与上传附件，支持 Markdown 渲染/源码切换、代码预览、图片灯箱、一键引用路径与下载。
 - **高效交互与稳定性**：
   - **运行中消息排队（Queue）**：AI 执行长任务时可继续输入并排入队列，当前回合结束自动接力。

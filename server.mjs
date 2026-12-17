@@ -550,6 +550,50 @@ async function capturePageState(target, quality = 72) {
   return { targetId: target.id, imageBase64: res[2]?.data || '', mime: 'image/jpeg', meta };
 }
 
+const liveTakeovers = new Map();
+const KEY_CODE_MAP = {
+  Backspace: 8, Tab: 9, Enter: 13, Shift: 16, Control: 17, Alt: 18, Escape: 27,
+  ' ': 32, PageUp: 33, PageDown: 34, End: 35, Home: 36,
+  ArrowLeft: 37, ArrowUp: 38, ArrowRight: 39, ArrowDown: 40, Delete: 46,
+};
+
+function buildInputCdpCommands(body) {
+  const type = String(body.type || '');
+  const x = Math.max(0, Math.round(Number(body.x || 0)));
+  const y = Math.max(0, Math.round(Number(body.y || 0)));
+  const button = ['left', 'middle', 'right'].includes(body.button) ? body.button : 'left';
+  const buttons = Number(body.buttons || 0);
+  const modifiers = Number(body.modifiers || 0);
+  if (type === 'mousemove') return [{ method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x, y, buttons, modifiers } }];
+  if (type === 'mousedown') return [{ method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x, y, buttons, modifiers } }, { method: 'Input.dispatchMouseEvent', params: { type: 'mousePressed', x, y, button, clickCount: Number(body.clickCount || 1), buttons: buttons || 1, modifiers } }];
+  if (type === 'mouseup') return [{ method: 'Input.dispatchMouseEvent', params: { type: 'mouseReleased', x, y, button, clickCount: Number(body.clickCount || 1), buttons: 0, modifiers } }];
+  if (type === 'click') {
+    const cc = Number(body.clickCount || 1);
+    return [{ method: 'Input.dispatchMouseEvent', params: { type: 'mouseMoved', x, y, modifiers } }, { method: 'Input.dispatchMouseEvent', params: { type: 'mousePressed', x, y, button, clickCount: cc, buttons: 1, modifiers } }, { method: 'Input.dispatchMouseEvent', params: { type: 'mouseReleased', x, y, button, clickCount: cc, buttons: 0, modifiers } }];
+  }
+  if (type === 'wheel') return [{ method: 'Input.dispatchMouseEvent', params: { type: 'mouseWheel', x: x || 720, y: y || 450, deltaX: Math.round(Number(body.deltaX || 0)), deltaY: Math.round(Number(body.deltaY || 0)), modifiers } }];
+  if (type === 'text') {
+    const cmds = [];
+    if (body.text) cmds.push({ method: 'Input.insertText', params: { text: String(body.text) } });
+    if (body.pressEnter) cmds.push({ method: 'Input.dispatchKeyEvent', params: { type: 'rawKeyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 } }, { method: 'Input.dispatchKeyEvent', params: { type: 'char', text: '\r', unmodifiedText: '\r', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 } }, { method: 'Input.dispatchKeyEvent', params: { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 } });
+    return cmds;
+  }
+  if (type === 'keydown' || type === 'keyup') {
+    const key = String(body.key || '');
+    const code = String(body.code || '');
+    let vk = Number(body.keyCode || 0) || KEY_CODE_MAP[key] || 0;
+    if (!vk && key.length === 1) vk = key.toUpperCase().charCodeAt(0);
+    if (type === 'keydown') {
+      if (key.length === 1 && !(modifiers & 2) && !(modifiers & 4) && !(modifiers & 1)) return [{ method: 'Input.insertText', params: { text: key } }];
+      const cmds = [{ method: 'Input.dispatchKeyEvent', params: { type: 'rawKeyDown', key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers } }];
+      if (key === 'Enter') cmds.push({ method: 'Input.dispatchKeyEvent', params: { type: 'char', text: '\r', unmodifiedText: '\r', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, modifiers } });
+      return cmds;
+    }
+    return [{ method: 'Input.dispatchKeyEvent', params: { type: 'keyUp', key, code, windowsVirtualKeyCode: vk, nativeVirtualKeyCode: vk, modifiers } }];
+  }
+  return [];
+}
+
 // ============================================================
 // SSE Streaming & Agent Execution + Queue
 // ============================================================
@@ -1008,6 +1052,87 @@ const server = http.createServer(async (req, res) => {
         const { target, pages } = await resolveBrowserTarget(body.targetId);
         const shot = await capturePageState(target, body.quality);
         sendJson(res, 200, { ok: true, ...shot, tabs: pages.map(({ id, title, url }) => ({ id, title, url })) });
+      } catch (err) { sendJson(res, 502, { ok: false, error: String(err?.message || err) }); }
+      return;
+    }
+    if (req.method === 'GET' && pathname === '/api/browser/stream') {
+      const reqTargetId = urlObj.searchParams.get('targetId') || '';
+      const quality = Math.max(35, Math.min(88, Number(urlObj.searchParams.get('quality') || 64)));
+      let resolved;
+      try { resolved = await resolveBrowserTarget(reqTargetId); }
+      catch (err) { sendJson(res, 502, { ok: false, error: String(err?.message || err) }); return; }
+      const { target, pages } = resolved;
+      if (!target.wsUrl) { sendJson(res, 502, { ok: false, error: 'Target tab lacks debugger WS' }); return; }
+      res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'Connection': 'keep-alive', 'X-Accel-Buffering': 'no' });
+      const streamId = 'br_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex');
+      const ws = new WebSocket(target.wsUrl);
+      let cdpId = 1; let closed = false; let metaReqId = -1; let initShotId = -1;
+      let lastMeta = { title: target.title, url: target.url, width: 1440, height: 900, scrollY: 0, scrollHeight: 900 };
+      const sendSse = (obj) => { if (!closed) try { res.write(`data: ${JSON.stringify(obj)}\n\n`); } catch { cleanup(); } };
+      const sendCdp = (method, params = {}) => { if (closed || ws.readyState !== WebSocket.OPEN) return -1; const id = cdpId++; try { ws.send(JSON.stringify({ id, method, params })); return id; } catch { return -1; } };
+      const requestMeta = () => {
+        const expr = `JSON.stringify({title:document.title||'',url:location.href||'',width:window.innerWidth||1440,height:window.innerHeight||900,scrollY:Math.round(window.scrollY||0),scrollHeight:Math.round(document.documentElement?.scrollHeight||900)})`;
+        metaReqId = sendCdp('Runtime.evaluate', { expression: expr, returnByValue: true });
+      };
+      const cleanup = () => {
+        if (closed) return; closed = true;
+        clearInterval(metaTimer); clearInterval(pingTimer);
+        liveTakeovers.delete(streamId);
+        try { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ id: cdpId++, method: 'Page.stopScreencast', params: {} })); ws.close(); } catch {}
+        try { res.end(); } catch {}
+      };
+      liveTakeovers.set(streamId, { streamId, targetId: target.id, ws, sendCdp, close: cleanup });
+      const metaTimer = setInterval(async () => {
+        if (closed) return;
+        requestMeta();
+        try { const curPages = await listBrowserPages(); sendSse({ type: 'tabs', tabs: curPages.map(({ id, title, url }) => ({ id, title, url })) }); } catch {}
+      }, 2500);
+      const pingTimer = setInterval(() => { if (!closed) try { res.write(': ping\n\n'); } catch { cleanup(); } }, 15000);
+      ws.addEventListener('open', () => {
+        sendCdp('Page.enable'); requestMeta();
+        initShotId = sendCdp('Page.captureScreenshot', { format: 'jpeg', quality });
+        sendCdp('Page.startScreencast', { format: 'jpeg', quality, maxWidth: 1280, maxHeight: 860, everyNthFrame: 1 });
+        sendSse({ type: 'ready', streamId, targetId: target.id, tabs: pages.map(({ id, title, url }) => ({ id, title, url })) });
+      });
+      ws.addEventListener('message', (ev) => {
+        if (closed) return;
+        let msg; try { msg = JSON.parse(String(ev.data)); } catch { return; }
+        if (msg.method === 'Page.screencastFrame' && msg.params) {
+          const p = msg.params;
+          sendCdp('Page.screencastFrameAck', { sessionId: p.sessionId });
+          if (p.metadata) {
+            if (p.metadata.deviceWidth) lastMeta.width = Math.round(p.metadata.deviceWidth);
+            if (p.metadata.deviceHeight) lastMeta.height = Math.round(p.metadata.deviceHeight);
+            if (typeof p.metadata.scrollOffsetY === 'number') lastMeta.scrollY = Math.round(p.metadata.scrollOffsetY);
+          }
+          sendSse({ type: 'frame', data: p.data, meta: lastMeta, ts: Date.now() });
+          return;
+        }
+        if (msg.method === 'Page.frameNavigated' || msg.method === 'Page.navigatedWithinDocument') { requestMeta(); return; }
+        if (msg.id === initShotId && msg.result?.data) { sendSse({ type: 'frame', data: msg.result.data, meta: lastMeta, ts: Date.now() }); return; }
+        if (msg.id === metaReqId && msg.result?.result?.value) {
+          try { lastMeta = { ...lastMeta, ...JSON.parse(msg.result.result.value) }; sendSse({ type: 'meta', meta: lastMeta }); } catch {}
+        }
+      });
+      ws.addEventListener('error', () => { sendSse({ type: 'error', error: 'CDP stream error' }); cleanup(); });
+      ws.addEventListener('close', cleanup);
+      req.on('close', cleanup);
+      return;
+    }
+    if (req.method === 'POST' && pathname === '/api/browser/input') {
+      const body = await readJsonBody(req);
+      const cmds = buildInputCdpCommands(body);
+      if (!cmds.length) { sendJson(res, 400, { ok: false, error: 'Invalid input event' }); return; }
+      const session = body.streamId ? liveTakeovers.get(String(body.streamId)) : null;
+      if (session && session.ws.readyState === WebSocket.OPEN) {
+        for (const c of cmds) session.sendCdp(c.method, c.params);
+        sendJson(res, 200, { ok: true, fast: true });
+        return;
+      }
+      try {
+        const { target } = await resolveBrowserTarget(body.targetId);
+        await cdpRunBatch(target.wsUrl, cmds, 6000);
+        sendJson(res, 200, { ok: true, fast: false });
       } catch (err) { sendJson(res, 502, { ok: false, error: String(err?.message || err) }); }
       return;
     }
