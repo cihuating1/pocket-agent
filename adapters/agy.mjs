@@ -117,8 +117,8 @@ export const agyAdapter = {
           filePath: extractFilePath(params),
           state: su.tool_info?.error ? 'ERROR' : (su.state || 'ACTIVE'),
           duration: typeof su.duration_seconds === 'number' ? Number(su.duration_seconds.toFixed(2)) : null,
-          output: su.tool_info?.output ? String(su.tool_info.output).slice(0, 4000) : '',
-          error: su.tool_info?.error ? String(su.tool_info.error).slice(0, 4000) : '',
+          output: su.tool_info?.output ? String(su.tool_info.output).slice(0, 512 * 1024) : '',
+          error: su.tool_info?.error ? String(su.tool_info.error).slice(0, 512 * 1024) : '',
         });
       }
     } else if (obj.event === 'result' && obj.result) {

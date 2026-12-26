@@ -2,6 +2,21 @@
 
 All notable changes to **PocketAgent** are documented in this file.
 
+## [1.4.0] - 2026-12-27
+### Added
+- **Persistent ACP Daemon & Interactive Permission Broker**:
+  - Added a persistent JSON-RPC 2.0 ACP daemon (`AcpDaemon`) for Antigravity (`executionMode: "acp"`, with automatic seamless fallback to CLI spawn if unavailable) and connected the universal ACP adapter (`adapters/acp.mjs`) to the same interactive permission broker.
+  - Added **Auto (`⚡`) / Supervised (`🛡️`)** permission mode toggle (`POST /api/permission/mode`) and floating approval / agent-question dock (`POST /api/permission/respond`) supporting **Allow Once**, **Allow Session**, **Deny**, and interactive choice prompts.
+  - Added `POST /api/acp/restart` and `⌘K` actions to manage permission mode and restart the persistent ACP engine.
+- **Hidden Git Ref Checkpoints, Diff Viewer & One-Click Restore**:
+  - Automatically captures zero-branch-pollution hidden Git ref snapshots (`refs/pocket-agent-checkpoints/<runId>/{pre,post}`) around every agent turn inside Git repositories (auto-cleaned when no files changed).
+  - Added `GET /api/checkpoint/diff` and `POST /api/checkpoint/restore` (automatically saving a `before-restore-*` safety snapshot before reverting only files modified in that turn), plus a syntax-colored Turn Diff modal in the UI.
+- **On-Demand Tool Output Offloading**:
+  - Large tool outputs (>1.6 KB, up to 512 KB) are automatically offloaded to `data/tool-outputs/` with LRU pruning (max 300 files) and loaded on demand via `GET /api/tool-output?key=...` to keep `sessions.json` and DOM lean.
+- **Incremental SSE Resume, Optimistic Queue & Draft/Helper Enhancements**:
+  - Added `id: <bootId>:<runId>:<seq>` event IDs, 600-event replay buffer (`GET /api/stream?after=...` / `Last-Event-ID`), 20s SSE heartbeats, client-side deduplication, `online` auto-reconnect, and `requestAnimationFrame` DOM batching.
+  - Added 0ms optimistic message queuing with **Recall to Edit** (preserving attachments), Composer Draft Stash (`⌘S / Ctrl+S`), optional Helper LLM auto-titling & 3-pill quick follow-up suggestions, and accurate context usage & manual/auto compaction tracking.
+
 ## [1.3.1] - 2026-12-17
 ### Security & Bug Fixes
 - **Security hardening**: Gated `X-Agy-Mtls: verified` header trust behind explicit opt-in `trustMtlsHeader: false` (default `false`) to prevent auth bypass when deployed without a sanitizing reverse proxy.

@@ -102,7 +102,7 @@ export const acpAdapter = {
         const summary = typeof upd.title === 'string' && upd.kind
           ? upd.title
           : String(rawIn.command || rawIn.path || rawIn.query || '').slice(0, 140);
-        const output = extractTextContent(upd.content) || (typeof upd.rawOutput === 'string' ? upd.rawOutput : (upd.rawOutput ? JSON.stringify(upd.rawOutput).slice(0, 1200) : ''));
+        const output = extractTextContent(upd.content) || (typeof upd.rawOutput === 'string' ? upd.rawOutput : (upd.rawOutput ? JSON.stringify(upd.rawOutput).slice(0, 512 * 1024) : ''));
         events.push({
           type: 'tool',
           stepIndex,
@@ -111,8 +111,8 @@ export const acpAdapter = {
           summary,
           filePath: extractAcpFilePath(upd),
           state,
-          output: state !== 'ACTIVE' ? String(output || '').slice(0, 1600) : '',
-          error: state === 'ERROR' ? String(output || 'Tool failed').slice(0, 1600) : '',
+          output: state !== 'ACTIVE' ? String(output || '').slice(0, 512 * 1024) : '',
+          error: state === 'ERROR' ? String(output || 'Tool failed').slice(0, 512 * 1024) : '',
         });
         return events;
       }
@@ -125,7 +125,7 @@ export const acpAdapter = {
    * Drives a complete ACP JSON-RPC 2.0 stdio turn:
    * initialize -> session/load (or session/new) -> session/prompt -> end_turn.
    */
-  createSessionDriver({ child, prompt, config, conversationId, onEvent, onDone }) {
+  createSessionDriver({ child, prompt, config, conversationId, onEvent, onDone, onPermissionRequest }) {
     let nextId = 1;
     let initReqId = 0;
     let sessionReqId = 0;
@@ -191,6 +191,12 @@ export const acpAdapter = {
 
         // 1. Incoming agent -> client request: session/request_permission
         if (obj.method === 'session/request_permission' && obj.id !== undefined) {
+          if (typeof onPermissionRequest === 'function') {
+            onPermissionRequest(obj.id, obj.params || {}, (result) => {
+              sendRpc({ id: obj.id, result });
+            });
+            return;
+          }
           const opts = Array.isArray(obj.params?.options) ? obj.params.options : [];
           const autoApprove = config.acpAutoApprove !== false;
           const picked = autoApprove

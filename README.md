@@ -39,7 +39,11 @@ You run **Claude Code**, **OpenAI Codex CLI**, **Google Antigravity CLI**, or **
   - **Watch Mode**: lightweight timed screenshots — **0 encoder processes, 0% extra CPU/RAM**;
   - **Takeover Mode**: spins up on-demand H.264 video (25–30fps) via `go2rtc` + zero-dep WebSocket control + **hidden-IME proxy keyboard** (native mobile keyboards & CJK IMEs), **seamless tab switching without dropping video**, **mobile smart drag / 2-finger scroll / 1x–2.4x zoom**, and an immersive mobile fullscreen HUD.
 - 🌍 **Built-in English / 简体中文 i18n**: Auto-detects browser locale with an instant `EN / 中` topbar toggle.
-- 📱 **Engineered for Real Mobile Networks**: 64KB chunked uploads (Cloudflare Tunnel & iOS Safari safe), background-resilient SSE streams with completion alerts, message queueing while running, draggable split-pane workbench, and Raycast-style `⌘K / Ctrl+K` command palette.
+- 🛡️ **Persistent ACP Engine, Interactive Approvals & Hidden Git Checkpoints**:
+  - **Auto (`⚡`) / Supervised (`🛡️`) permission control**: review and approve write/exec tool calls or answer interactive agent questions right from your phone;
+  - **Zero-pollution per-turn Git Checkpoints**: inspect syntax-highlighted turn diffs and one-click restore modified files (with automatic safety snapshots) without creating noisy branches or commits;
+  - **On-demand tool output offloading**: keeps `sessions.json` and mobile DOM fast even on 500KB command logs.
+- 📱 **Engineered for Real Mobile Networks**: 64KB chunked uploads (Cloudflare Tunnel & iOS Safari safe), incremental SSE resume (`Last-Event-ID`) with completion alerts, optimistic message queueing with recall-to-edit, `⌘S` draft stash, draggable split-pane workbench, and Raycast-style `⌘K / Ctrl+K` command palette.
 
 ---
 

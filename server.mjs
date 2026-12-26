@@ -1,9 +1,11 @@
 import http from 'node:http';
 import net from 'node:net';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
+import zlib from 'node:zlib';
+import { spawn, execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { getAdapter, listAdapters } from './adapters/index.mjs';
 
@@ -43,6 +45,8 @@ function loadConfig() {
       ? process.env.AGY_ACP_ARGS.split(/\s+/).filter(Boolean)
       : (Array.isArray(fileCfg.acpArgs) ? fileCfg.acpArgs : []),
     acpAutoApprove: fileCfg.acpAutoApprove !== false,
+    executionMode: String(process.env.AGY_EXECUTION_MODE || fileCfg.executionMode || 'acp').toLowerCase(),
+    defaultPermissionMode: String(process.env.AGY_PERMISSION_MODE || fileCfg.permissionMode || 'auto').toLowerCase(),
     defaultModel: process.env.AGY_DEFAULT_MODEL || fileCfg.defaultModel || adapter.defaultModel,
     systemPromptPrefix: Array.isArray(fileCfg.systemPromptPrefix) && fileCfg.systemPromptPrefix.length
       ? fileCfg.systemPromptPrefix
@@ -51,6 +55,17 @@ function loadConfig() {
     fileRoots: Array.isArray(fileCfg.fileRoots) ? fileCfg.fileRoots : [{ id: 'workspace', label: 'Workspace', path: workdir }],
     slashCommands: Array.isArray(fileCfg.slashCommands) ? fileCfg.slashCommands : [],
     models: Array.isArray(fileCfg.models) && fileCfg.models.length ? fileCfg.models : null,
+    modelContextLimits: (fileCfg.modelContextLimits && typeof fileCfg.modelContextLimits === 'object') ? fileCfg.modelContextLimits : {},
+    helperLlm: (fileCfg.helperLlm && typeof fileCfg.helperLlm === 'object' && fileCfg.helperLlm.enabled && fileCfg.helperLlm.baseUrl && fileCfg.helperLlm.model)
+      ? {
+          enabled: true,
+          baseUrl: String(fileCfg.helperLlm.baseUrl).replace(/\/+$/, ''),
+          apiKey: String(fileCfg.helperLlm.apiKey || ''),
+          model: String(fileCfg.helperLlm.model),
+          disableThinking: fileCfg.helperLlm.disableThinking !== false,
+          timeoutMs: Math.max(3000, Math.min(30000, Number(fileCfg.helperLlm.timeoutMs || 12000))),
+        }
+      : { enabled: false },
     extraPath: Array.isArray(fileCfg.extraPath) ? fileCfg.extraPath : [],
   };
 }
@@ -62,18 +77,25 @@ const HOST = CONFIG.host;
 
 const DATA_DIR = path.resolve(process.env.AGY_DATA_DIR || path.join(__dirname, 'data'));
 const UPLOADS_DIR = path.join(DATA_DIR, 'uploads');
+const TOOL_OUTPUTS_DIR = path.join(DATA_DIR, 'tool-outputs');
 const SESSIONS_FILE = path.join(DATA_DIR, 'sessions.json');
 const QUOTA_FILE = path.join(DATA_DIR, 'quota.json');
 const MODELS_CACHE_FILE = path.join(DATA_DIR, 'models-cache.json');
 const FETCH_QUOTA_PY = path.join(__dirname, 'scripts', 'fetch-quota.py');
 const INDEX_HTML_PATH = path.join(__dirname, 'public', 'index.html');
 
+const SERVER_BOOT_ID = crypto.randomBytes(4).toString('hex');
 const MAX_UPLOAD_BYTES = 80 * 1024 * 1024;
 const MAX_PREVIEW_BYTES = 256 * 1024;
 const RUN_TIMEOUT_MS = 15 * 60 * 1000;
 const MAX_QUEUE_LEN = 15;
+const TOOL_PREVIEW_CHARS = 1600;
+const MAX_TOOL_OUTPUT_CHARS = 512 * 1024;
+const MAX_TOOL_OUTPUT_FILES = 300;
+const MAX_RUN_EVENT_LOG = 600;
 
 fs.mkdirSync(UPLOADS_DIR, { recursive: true });
+fs.mkdirSync(TOOL_OUTPUTS_DIR, { recursive: true });
 
 const MIME_MAP = {
   '.html': 'text/html; charset=utf-8',
@@ -177,9 +199,18 @@ function getEffectiveFileRoots() {
 function loadStore() {
   try {
     const raw = JSON.parse(fs.readFileSync(SESSIONS_FILE, 'utf8'));
-    if (raw && Array.isArray(raw.sessions)) return raw;
+    if (raw && Array.isArray(raw.sessions)) {
+      if (raw.permissionMode !== 'auto' && raw.permissionMode !== 'supervised') {
+        raw.permissionMode = CONFIG.defaultPermissionMode === 'supervised' ? 'supervised' : 'auto';
+      }
+      return raw;
+    }
   } catch {}
-  return { defaultModel: CONFIG.defaultModel, sessions: [] };
+  return {
+    defaultModel: CONFIG.defaultModel,
+    permissionMode: CONFIG.defaultPermissionMode === 'supervised' ? 'supervised' : 'auto',
+    sessions: [],
+  };
 }
 
 let store = loadStore();
@@ -206,18 +237,38 @@ let quotaRefreshingPromise = null;
 try { quotaCache = JSON.parse(fs.readFileSync(QUOTA_FILE, 'utf8')); } catch {}
 
 function modelContextLimit(modelId) {
-  const m = String(modelId || '').toLowerCase();
+  const raw = String(modelId || '').trim();
+  if (raw && CONFIG.modelContextLimits && Number(CONFIG.modelContextLimits[raw]) > 0) {
+    return Number(CONFIG.modelContextLimits[raw]);
+  }
+  const m = raw.toLowerCase();
   if (m.startsWith('claude-')) return 200000;
   if (m.startsWith('gpt-')) return 131072;
-  return 1048576;
+  if (m.includes('1m')) return 1048576;
+  return 524288;
 }
 
-function buildContextUsage(inputTokens, cacheReadTokens, outputTokens, modelId) {
+const transcriptCtxCache = new Map();
+
+function countTranscriptCheckpoints(tp, stat) {
+  try {
+    if (stat.size > 16 * 1024 * 1024) return 0;
+    const raw = fs.readFileSync(tp, 'utf8');
+    const matches = raw.match(/"type"\s*:\s*"CHECKPOINT"/g);
+    return matches ? matches.length : 0;
+  } catch {
+    return 0;
+  }
+}
+
+function buildContextUsage(inputTokens, cacheReadTokens, outputTokens, modelId, extra = {}) {
   const inp = Number(inputTokens || 0);
   const cache = Number(cacheReadTokens || 0);
   const out = Number(outputTokens || 0);
   const currentTokens = inp + cache + out;
   const maxTokens = modelContextLimit(modelId);
+  const autoCompactions = Math.max(0, Number(extra.autoCompactions || 0));
+  const manualCompactions = Math.max(0, Number(extra.manualCompactions || 0));
   return {
     inputTokens: inp,
     cacheReadTokens: cache,
@@ -225,35 +276,157 @@ function buildContextUsage(inputTokens, cacheReadTokens, outputTokens, modelId) 
     currentTokens,
     maxTokens,
     usedPercent: Number(((currentTokens / maxTokens) * 100).toFixed(1)),
+    autoCompactions,
+    manualCompactions,
+    compactionCount: autoCompactions + manualCompactions,
     model: modelId || '',
     updatedAt: Date.now(),
   };
 }
 
-function readTranscriptContext(agyConversationId, fallbackModel) {
+function readTranscriptContext(agyConversationId, fallbackModel, manualCompactions = 0) {
   if (!agyConversationId || !/^[a-zA-Z0-9_-]+$/.test(agyConversationId) || !CONFIG.brainDir) return null;
   const tp = path.join(CONFIG.brainDir, agyConversationId, '.system_generated', 'logs', 'transcript.jsonl');
   try {
-    if (!fs.existsSync(tp)) return null;
     const stat = fs.statSync(tp);
-    const readSize = Math.min(stat.size, 131072);
+    const cached = transcriptCtxCache.get(tp);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+      if (!cached.usageRaw) return null;
+      const u = cached.usageRaw;
+      return buildContextUsage(u.input, u.cache, u.output, u.model || fallbackModel, { autoCompactions: cached.autoCompactions, manualCompactions });
+    }
+    const autoCompactions = countTranscriptCheckpoints(tp, stat);
+    const readSize = Math.min(stat.size, 524288);
     const fd = fs.openSync(tp, 'r');
     const buf = Buffer.alloc(readSize);
     fs.readSync(fd, buf, 0, readSize, Math.max(0, stat.size - readSize));
     fs.closeSync(fd);
     const lines = buf.toString('utf8').split('\n');
+    let usageRaw = null;
     for (let i = lines.length - 1; i >= 0; i--) {
       const ln = lines[i].trim();
       if (!ln || !ln.startsWith('{') || !ln.includes('"PLANNER_RESPONSE"')) continue;
       try {
         const obj = JSON.parse(ln);
         if (obj.type === 'PLANNER_RESPONSE' && (obj.input_tokens || obj.cache_read_tokens)) {
-          return buildContextUsage(obj.input_tokens, obj.cache_read_tokens, obj.output_tokens, obj.model || fallbackModel);
+          usageRaw = { input: obj.input_tokens, cache: obj.cache_read_tokens, output: obj.output_tokens, model: obj.model || '' };
+          break;
         }
       } catch {}
     }
+    if (transcriptCtxCache.size > 120) transcriptCtxCache.clear();
+    transcriptCtxCache.set(tp, { mtimeMs: stat.mtimeMs, size: stat.size, autoCompactions, usageRaw });
+    if (usageRaw) {
+      return buildContextUsage(usageRaw.input, usageRaw.cache, usageRaw.output, usageRaw.model || fallbackModel, { autoCompactions, manualCompactions });
+    }
   } catch {}
   return null;
+}
+
+async function callHelperLlm(messages, maxTokens = 220, temperature = 0.4) {
+  const cfg = CONFIG.helperLlm;
+  if (!cfg?.enabled || !cfg.baseUrl || !cfg.model) return null;
+  const ac = new AbortController();
+  const timer = setTimeout(() => ac.abort(), cfg.timeoutMs || 12000);
+  try {
+    const body = {
+      model: cfg.model,
+      messages,
+      max_tokens: maxTokens,
+      temperature,
+      stream: false,
+    };
+    if (cfg.disableThinking) body.thinking = { type: 'disabled' };
+    const headers = { 'Content-Type': 'application/json' };
+    if (cfg.apiKey) headers.Authorization = `Bearer ${cfg.apiKey}`;
+    const resp = await fetch(`${cfg.baseUrl}/chat/completions`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: ac.signal,
+    });
+    if (!resp.ok) return null;
+    const data = await resp.json().catch(() => null);
+    const content = data?.choices?.[0]?.message?.content;
+    return typeof content === 'string' ? content.trim() : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function generateAutoTitle(session) {
+  const msgs = (session?.messages || []).filter((m) => (m.role === 'user' || m.role === 'assistant') && (m.text || '').trim());
+  if (!msgs.length) return null;
+  const sample = msgs.slice(0, 4).map((m) => `${m.role === 'user' ? 'User' : 'Assistant'}: ${String(m.text || '').replace(/\s+/g, ' ').slice(0, 320)}`).join('\n');
+  const raw = await callHelperLlm([
+    {
+      role: 'system',
+      content: 'You are a concise conversation title generator. Summarize the conversation topic into a short title in the same language as the user (max 16 CJK chars or 6 English words). Output ONLY the plain title with no quotes, numbering, markdown, or trailing punctuation.',
+    },
+    { role: 'user', content: sample },
+  ], 60, 0.25);
+  if (!raw) return null;
+  const cleaned = raw.split('\n')[0].replace(/^["'“”‘’「」《》\-\d.\s]+/, '').replace(/["'“”‘’「」《》。.!！?？]+$/, '').trim().slice(0, 36);
+  return cleaned || null;
+}
+
+async function generateQuickSuggestions(session) {
+  const msgs = (session?.messages || []).filter((m) => (m.role === 'user' || m.role === 'assistant') && (m.text || '').trim());
+  if (!msgs.length) return [];
+  const recent = msgs.slice(-4);
+  const tail = recent.map((m, idx) => {
+    const role = m.role === 'user' ? 'User' : 'Assistant';
+    const isLast = idx === recent.length - 1;
+    const isPrevPair = idx < recent.length - 2;
+    const rawTxt = String(m.text || '').replace(/\s+/g, ' ').trim();
+    const limit = isLast ? 1100 : (isPrevPair ? 220 : 360);
+    const snippet = rawTxt.length > limit
+      ? `${rawTxt.slice(0, Math.floor(limit * 0.45))} … ${rawTxt.slice(-Math.floor(limit * 0.55))}`
+      : rawTxt;
+    return `${isPrevPair ? '[Previous turn] ' : '[Current turn] '}${role}: ${snippet}`;
+  }).join('\n\n');
+  const raw = await callHelperLlm([
+    {
+      role: 'system',
+      content: [
+        'You generate 3 one-click quick-action buttons for an AI workbench user (natural short preview phrase + fuller, more precise prompt sent on click).',
+        'Each item MUST have two fields:',
+        '- label: natural, conversational short phrase shown on the pill (10-18 CJK chars or 4-8 English words — clear intent like human speech, NOT stiff 4-6 char menu jargon).',
+        '- prompt: fuller, concrete, directly sendable instruction sent when clicked (24-75 CJK chars or 10-32 English words, adding clear targets, constraints, or expected checks).',
+        'Rules:',
+        '1. Focus strictly on [Current turn] (especially the assistant\'s latest options, proposals, or open questions). Use [Previous turn] ONLY for disambiguation — never blend unrelated finished topics.',
+        '2. NEVER generate passive filler (e.g. "OK I will try", "Thanks", "Got it") or ask to re-verify something already confirmed done.',
+        '3. Diversify the 3 buttons: (1) go ahead & execute/test the top next step; (2) inspect a related detail or edge case; (3) alternative approach, simplification, or wrap-up.',
+        '4. Match the user\'s language. Return ONLY a JSON array: [{"label":"...","prompt":"..."},{"label":"...","prompt":"..."},{"label":"...","prompt":"..."}]',
+      ].join('\n'),
+    },
+    { role: 'user', content: tail },
+  ], 380, 0.35);
+  if (!raw) return [];
+  try {
+    const start = raw.indexOf('[');
+    const end = raw.lastIndexOf(']');
+    if (start < 0 || end <= start) return [];
+    const arr = JSON.parse(raw.slice(start, end + 1));
+    if (!Array.isArray(arr)) return [];
+    const out = [];
+    for (const item of arr) {
+      if (typeof item === 'string') {
+        const s = item.replace(/\s+/g, ' ').trim();
+        if (s.length >= 2) out.push({ label: s.slice(0, 28), prompt: s.slice(0, 150) });
+      } else if (item && typeof item === 'object') {
+        const label = String(item.label || '').replace(/\s+/g, ' ').trim().slice(0, 36);
+        const prompt = String(item.prompt || item.text || '').replace(/\s+/g, ' ').trim().slice(0, 260);
+        if (label.length >= 4 && prompt.length >= 8) out.push({ label, prompt });
+      }
+      if (out.length >= 3) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
 }
 
 function refreshQuota() {
@@ -324,9 +497,26 @@ function checkAuth(req, urlObj) {
   return false;
 }
 
+let indexHtmlCache = { mtimeMs: 0, raw: null, gzip: null };
+function getIndexHtmlBuffers() {
+  const st = fs.statSync(INDEX_HTML_PATH);
+  if (!indexHtmlCache.raw || indexHtmlCache.mtimeMs !== st.mtimeMs) {
+    const raw = fs.readFileSync(INDEX_HTML_PATH);
+    indexHtmlCache = { mtimeMs: st.mtimeMs, raw, gzip: zlib.gzipSync(raw, { level: 5 }) };
+  }
+  return indexHtmlCache;
+}
+
 function sendJson(res, status, obj) {
+  const raw = Buffer.from(JSON.stringify(obj), 'utf8');
+  if (res._acceptGzip && raw.length >= 1024) {
+    const gz = zlib.gzipSync(raw, { level: 4 });
+    res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Encoding': 'gzip', 'Vary': 'Accept-Encoding', 'Cache-Control': 'no-store' });
+    res.end(gz);
+    return;
+  }
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-  res.end(JSON.stringify(obj));
+  res.end(raw);
 }
 
 function readJsonBody(req, maxBytes = 2 * 1024 * 1024) {
@@ -401,6 +591,10 @@ function dirTotalBytes(dirPath) {
 function stopRunSafely(runRef) {
   if (!runRef) return false;
   runRef.stoppedByUser = true;
+  if (typeof runRef.cancel === 'function') {
+    try { runRef.cancel(); } catch {}
+    return true;
+  }
   try { runRef.acpDriver?.cancel(); } catch {}
   const targetChild = runRef.child;
   try {
@@ -631,11 +825,164 @@ function buildInputCdpCommands(body) {
 }
 
 // ============================================================
+// Tool Output Offload + Hidden Git Checkpoints
+// ============================================================
+let toolCleanupCounter = 0;
+
+function offloadToolOutput(rawText, existingKey = '') {
+  const full = String(rawText || '');
+  if (full.length <= TOOL_PREVIEW_CHARS) {
+    return { outputPreview: full, outputKey: '', outputFullChars: full.length, outputTruncated: false };
+  }
+  const key = existingKey || ('to_' + Date.now().toString(36) + '_' + crypto.randomBytes(4).toString('hex'));
+  const clipped = full.length > MAX_TOOL_OUTPUT_CHARS
+    ? full.slice(0, MAX_TOOL_OUTPUT_CHARS) + `\n\n... [Output exceeded 512KB and was truncated; original length: ${full.length} chars]`
+    : full;
+  try {
+    const dest = path.join(TOOL_OUTPUTS_DIR, `${key}.txt`);
+    fs.writeFile(dest, clipped, 'utf8', () => {});
+    if (++toolCleanupCounter % 25 === 0) pruneToolOutputsAsync();
+  } catch {}
+  return {
+    outputPreview: full.slice(0, TOOL_PREVIEW_CHARS),
+    outputKey: key,
+    outputFullChars: full.length,
+    outputTruncated: true,
+  };
+}
+
+function pruneToolOutputsAsync() {
+  fs.readdir(TOOL_OUTPUTS_DIR, (err, names) => {
+    if (err || !names || names.length <= MAX_TOOL_OUTPUT_FILES) return;
+    const withStat = [];
+    for (const n of names) {
+      if (!n.endsWith('.txt')) continue;
+      const fp = path.join(TOOL_OUTPUTS_DIR, n);
+      try { withStat.push({ fp, mtime: fs.statSync(fp).mtimeMs }); } catch {}
+    }
+    withStat.sort((a, b) => b.mtime - a.mtime);
+    for (const item of withStat.slice(MAX_TOOL_OUTPUT_FILES)) {
+      fs.unlink(item.fp, () => {});
+    }
+  });
+}
+
+function gitRun(repoRoot, args, { envExtra = null, timeout = 8000, maxBuffer = 4 * 1024 * 1024 } = {}) {
+  return execFileSync('git', ['-C', repoRoot, ...args], {
+    encoding: 'utf8',
+    timeout,
+    maxBuffer,
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: envExtra ? { ...process.env, ...envExtra } : process.env,
+  });
+}
+
+function detectGitRoot(dir) {
+  if (!dir || !fs.existsSync(dir)) return '';
+  try {
+    return gitRun(dir, ['rev-parse', '--show-toplevel'], { timeout: 1500 }).trim();
+  } catch {
+    return '';
+  }
+}
+
+function captureHiddenGitRef(repoRoot, refName, commitMsg) {
+  if (!repoRoot) return '';
+  const tmpIdx = path.join(os.tmpdir(), `pa_ck_${process.pid}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`);
+  try {
+    const gitDirRaw = gitRun(repoRoot, ['rev-parse', '--git-dir'], { timeout: 1500 }).trim();
+    const gitDir = path.isAbsolute(gitDirRaw) ? gitDirRaw : path.resolve(repoRoot, gitDirRaw);
+    const origIdx = path.join(gitDir, 'index');
+    if (fs.existsSync(origIdx)) fs.copyFileSync(origIdx, tmpIdx);
+    const envExtra = { GIT_INDEX_FILE: tmpIdx };
+    gitRun(repoRoot, ['add', '-A'], { envExtra, timeout: 6000 });
+    const treeHash = gitRun(repoRoot, ['write-tree'], { envExtra, timeout: 4000 }).trim();
+    let headHash = '';
+    try { headHash = gitRun(repoRoot, ['rev-parse', '--verify', 'HEAD'], { timeout: 1500 }).trim(); } catch {}
+    const commitArgs = ['commit-tree', treeHash, '-m', commitMsg];
+    if (headHash) commitArgs.splice(2, 0, '-p', headHash);
+    const commitHash = gitRun(repoRoot, commitArgs, {
+      envExtra: {
+        GIT_AUTHOR_NAME: 'PocketAgent Checkpoint',
+        GIT_AUTHOR_EMAIL: 'checkpoint@local',
+        GIT_COMMITTER_NAME: 'PocketAgent Checkpoint',
+        GIT_COMMITTER_EMAIL: 'checkpoint@local',
+      },
+      timeout: 3000,
+    }).trim();
+    gitRun(repoRoot, ['update-ref', refName, commitHash], { timeout: 2000 });
+    return commitHash;
+  } catch {
+    return '';
+  } finally {
+    try { if (fs.existsSync(tmpIdx)) fs.unlinkSync(tmpIdx); } catch {}
+  }
+}
+
+function deleteHiddenGitRef(repoRoot, refName) {
+  try { gitRun(repoRoot, ['update-ref', '-d', refName], { timeout: 2000 }); } catch {}
+}
+
+function summarizeHiddenCheckpoint(repoRoot, runId, preRef, postRef) {
+  try {
+    const numstat = gitRun(repoRoot, ['diff', '--numstat', preRef, postRef], { timeout: 4000 }).trim();
+    if (!numstat) return null;
+    let insertions = 0;
+    let deletions = 0;
+    const files = [];
+    for (const line of numstat.split('\n')) {
+      const parts = line.split('\t');
+      if (parts.length < 3) continue;
+      const ins = parts[0] === '-' ? 0 : Number(parts[0]) || 0;
+      const del = parts[1] === '-' ? 0 : Number(parts[1]) || 0;
+      insertions += ins;
+      deletions += del;
+      files.push({ path: parts.slice(2).join('\t'), ins, del });
+    }
+    if (!files.length) return null;
+    return {
+      runId,
+      repoRoot,
+      preRef,
+      postRef,
+      filesChanged: files.length,
+      insertions,
+      deletions,
+      files: files.slice(0, 40),
+      createdAt: Date.now(),
+    };
+  } catch {
+    return null;
+  }
+}
+
+function findCheckpointByRunId(runId) {
+  if (!runId) return null;
+  for (const s of store.sessions) {
+    for (const m of (s.messages || [])) {
+      if (m.checkpoint && m.checkpoint.runId === runId) {
+        return { session: s, message: m, checkpoint: m.checkpoint };
+      }
+    }
+  }
+  return null;
+}
+
+// ============================================================
 // SSE Streaming & Agent Execution + Queue
 // ============================================================
 function broadcastEvent(run, eventObj) {
   if (!run) return;
-  const payload = `data: ${JSON.stringify(eventObj)}\n\n`;
+  run.seq = (run.seq || 0) + 1;
+  const seq = run.seq;
+  const eventId = `${SERVER_BOOT_ID}:${run.runId}:${seq}`;
+  if (Array.isArray(run.eventLog)) {
+    run.eventLog.push({ seq, eventId, eventObj });
+    if (run.eventLog.length > MAX_RUN_EVENT_LOG) {
+      run.eventLog.splice(0, run.eventLog.length - MAX_RUN_EVENT_LOG);
+    }
+  }
+  const payload = `id: ${eventId}\ndata: ${JSON.stringify(eventObj)}\n\n`;
   for (const client of run.clients) {
     try { client.write(payload); } catch { run.clients.delete(client); }
   }
@@ -644,7 +991,7 @@ function broadcastEvent(run, eventObj) {
 function getQueueSummary() {
   return messageQueue.map((q) => {
     const sess = store.sessions.find((s) => s.id === q.sessionId);
-    return { id: q.id, sessionId: q.sessionId, sessionTitle: sess?.title || 'Chat', model: q.model, text: q.text, attachmentCount: (q.attachments || []).length, createdAt: q.createdAt };
+    return { id: q.id, sessionId: q.sessionId, sessionTitle: sess?.title || 'Chat', model: q.model, text: q.text, attachments: q.attachments || [], attachmentCount: (q.attachments || []).length, createdAt: q.createdAt };
   });
 }
 
@@ -663,8 +1010,10 @@ function buildPrompt(userText, attachments) {
 function summarizeToolParam(toolName, params) {
   if (!params || typeof params !== 'object') return '';
   if (params.CommandLine) return String(params.CommandLine).slice(0, 140);
+  if (params.command) return String(params.command).slice(0, 140);
   if (params.Path) return String(params.Path);
   if (params.AbsolutePath) return String(params.AbsolutePath);
+  if (params.path) return String(params.path);
   if (params.query) return String(params.query);
   if (params.url) return String(params.url).slice(0, 140);
   const firstVal = Object.values(params).find((v) => typeof v === 'string');
@@ -673,7 +1022,7 @@ function summarizeToolParam(toolName, params) {
 
 function extractTouchedFile(params) {
   if (!params || typeof params !== 'object') return '';
-  const cand = params.Path || params.AbsolutePath || params.TargetFile || params.FilePath || '';
+  const cand = params.Path || params.AbsolutePath || params.TargetFile || params.FilePath || params.file_path || params.path || '';
   return (typeof cand === 'string' && cand.startsWith('/')) ? cand : '';
 }
 
@@ -683,6 +1032,824 @@ function classifyToolCategory(toolName, params) {
   if (n.includes('chrome') || n.includes('browser') || n.includes('navigate_page') || n.includes('take_screenshot') || s.includes('chrome-devtools')) return 'browser';
   if (n.includes('file') || n.includes('edit') || n.includes('write') || n.includes('read') || extractTouchedFile(params)) return 'file';
   return 'exec';
+}
+
+// ============================================================
+// Persistent ACP Engine & Interactive Permission Broker
+// ============================================================
+const READ_ONLY_TOOLS = new Set([
+  'read_file', 'view_file', 'view_file_outline', 'view_code_item',
+  'list_dir', 'find_by_name', 'grep_search', 'search_web',
+  'update_focus', 'update_steps', 'list_resources', 'read_resource',
+  'list_plugin_accounts', 'search_marketplace',
+]);
+
+const sessionAllowAll = new Set();
+const pendingPermissions = new Map();
+
+function getPublicPendingPermissions() {
+  return [...pendingPermissions.values()].map((p) => ({
+    requestId: p.requestId,
+    sessionId: p.sessionId,
+    runId: p.runId,
+    msgId: p.msgId,
+    isQuestion: p.isQuestion,
+    toolName: p.toolName,
+    kind: p.kind,
+    title: p.title,
+    summary: p.summary,
+    argsPreview: p.argsPreview,
+    options: p.options,
+    createdAt: p.createdAt,
+  }));
+}
+
+function isReadOnlyToolCall(toolCall) {
+  const kind = String(toolCall?.kind || '').toLowerCase();
+  if (kind === 'read' || kind === 'search' || kind === 'think') return true;
+  const name = String(toolCall?.name || '').trim().toLowerCase();
+  return READ_ONLY_TOOLS.has(name);
+}
+
+function parseToolArgsObject(raw) {
+  if (!raw) return {};
+  if (typeof raw === 'object') return raw;
+  if (typeof raw === 'string') {
+    try {
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === 'object' ? parsed : { input: raw };
+    } catch {
+      return { input: raw };
+    }
+  }
+  return {};
+}
+
+function extractAcpText(content) {
+  if (!content) return '';
+  if (typeof content === 'string') return content;
+  if (typeof content.text === 'string') return content.text;
+  if (Array.isArray(content)) {
+    return content
+      .map((item) => {
+        if (!item) return '';
+        if (typeof item === 'string') return item;
+        if (typeof item.text === 'string') return item.text;
+        if (item.content && typeof item.content.text === 'string') return item.content.text;
+        return '';
+      })
+      .join('');
+  }
+  if (content.content && typeof content.content.text === 'string') return content.content.text;
+  return '';
+}
+
+function buildAcpPrompt(userText, attachments) {
+  const lines = [];
+  if (Array.isArray(attachments) && attachments.length > 0) {
+    lines.push('[Attached Files]');
+    for (const att of attachments) {
+      lines.push(`- [${att.isImage ? 'Image' : 'File'}] ${att.name} (${formatBytes(att.size || 0)}) -> ${att.absPath}`);
+    }
+    lines.push('');
+  }
+  lines.push(userText || 'Please inspect the attached files.');
+  return lines.join('\n');
+}
+
+function pickAutoAllowOption(options) {
+  if (!Array.isArray(options) || !options.length) return null;
+  return options.find((o) => o?.kind === 'allow_once')
+    || options.find((o) => o?.kind === 'allow_always')
+    || options.find((o) => /allow|approve|yes/i.test(String(o?.optionId || o?.name || '')))
+    || options[0];
+}
+
+function resolvePendingPermission(requestId, { optionId = '', allowSession = false, cancel = false } = {}) {
+  const entry = pendingPermissions.get(requestId);
+  if (!entry) return { ok: false, error: 'Permission request expired or already handled' };
+  pendingPermissions.delete(requestId);
+
+  if (allowSession && !entry.isQuestion && entry.sessionId) {
+    sessionAllowAll.add(entry.sessionId);
+  }
+
+  let outcome;
+  if (cancel) {
+    outcome = { outcome: 'cancelled' };
+  } else {
+    const validOpt = entry.options.find((o) => o.optionId === optionId)
+      || (allowSession ? pickAutoAllowOption(entry.options) : null)
+      || entry.options[0];
+    outcome = validOpt
+      ? { outcome: 'selected', optionId: validOpt.optionId }
+      : { outcome: 'cancelled' };
+  }
+  entry.resolveRpc({ outcome });
+
+  if (activeRun) {
+    broadcastEvent(activeRun, {
+      type: 'permission_resolved',
+      requestId,
+      sessionId: entry.sessionId,
+      decision: outcome.outcome === 'selected' ? outcome.optionId : 'cancelled',
+      allowSession: Boolean(allowSession),
+    });
+  }
+
+  if (allowSession && !entry.isQuestion && entry.sessionId) {
+    autoFlushSessionPermissions(entry.sessionId);
+  }
+  return { ok: true, outcome };
+}
+
+function autoFlushSessionPermissions(targetSessionId = '') {
+  for (const [reqId, entry] of [...pendingPermissions.entries()]) {
+    if (entry.isQuestion) continue;
+    if (targetSessionId && entry.sessionId !== targetSessionId) continue;
+    const allowOpt = pickAutoAllowOption(entry.options);
+    if (!allowOpt) continue;
+    pendingPermissions.delete(reqId);
+    entry.resolveRpc({ outcome: { outcome: 'selected', optionId: allowOpt.optionId } });
+    if (activeRun) {
+      broadcastEvent(activeRun, {
+        type: 'permission_resolved',
+        requestId: reqId,
+        sessionId: entry.sessionId,
+        decision: allowOpt.optionId,
+        autoApproved: true,
+      });
+    }
+  }
+}
+
+function cancelRunPendingPermissions(runId) {
+  for (const [reqId, entry] of [...pendingPermissions.entries()]) {
+    if (runId && entry.runId !== runId) continue;
+    pendingPermissions.delete(reqId);
+    entry.resolveRpc({ outcome: { outcome: 'cancelled' } });
+    if (activeRun) {
+      broadcastEvent(activeRun, {
+        type: 'permission_resolved',
+        requestId: reqId,
+        sessionId: entry.sessionId,
+        decision: 'cancelled',
+      });
+    }
+  }
+}
+
+function brokerPermissionRequest(run, session, assistantMsg, rpcId, params, respondFn) {
+  const toolCall = params?.toolCall || {};
+  const options = Array.isArray(params?.options)
+    ? params.options.map((o) => ({
+        optionId: String(o?.optionId || o?.id || ''),
+        name: String(o?.name || o?.optionId || o?.id || ''),
+        kind: String(o?.kind || ''),
+      })).filter((o) => o.optionId)
+    : [];
+
+  const isQuestion = String(toolCall.toolCallId || '').startsWith('interaction_');
+  const allowOpt = pickAutoAllowOption(options);
+
+  const currentPermMode = store.permissionMode || 'auto';
+  if (!isQuestion && allowOpt && (currentPermMode === 'auto' || sessionAllowAll.has(session.id) || isReadOnlyToolCall(toolCall))) {
+    respondFn({ outcome: { outcome: 'selected', optionId: allowOpt.optionId } });
+    return;
+  }
+
+  const argsObj = parseToolArgsObject(toolCall.rawInput || toolCall.args || toolCall.input);
+  const toolName = String(toolCall.name || toolCall.title || (isQuestion ? 'Agent Question' : 'Tool Call'));
+  const title = String(toolCall.title || toolName);
+  const summary = argsObj.CommandLine || argsObj.command || argsObj.Path || argsObj.AbsolutePath || argsObj.question || summarizeToolParam(toolName, argsObj) || title;
+  let argsPreview = '';
+  try {
+    const s = Object.keys(argsObj).length ? JSON.stringify(argsObj, null, 2) : '';
+    argsPreview = s.length > 1200 ? s.slice(0, 1200) + '\n…' : s;
+  } catch {}
+
+  const requestId = 'perm_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex');
+  const entry = {
+    requestId,
+    rpcId,
+    sessionId: session.id,
+    runId: run.runId,
+    msgId: assistantMsg.id,
+    isQuestion,
+    toolName,
+    kind: String(toolCall.kind || ''),
+    title,
+    summary: String(summary || '').slice(0, 300),
+    argsPreview,
+    options,
+    createdAt: Date.now(),
+    resolveRpc: (result) => respondFn(result),
+  };
+  pendingPermissions.set(requestId, entry);
+
+  broadcastEvent(run, {
+    type: 'permission_request',
+    sessionId: session.id,
+    msgId: assistantMsg.id,
+    permission: {
+      requestId: entry.requestId,
+      sessionId: entry.sessionId,
+      runId: entry.runId,
+      msgId: entry.msgId,
+      isQuestion: entry.isQuestion,
+      toolName: entry.toolName,
+      kind: entry.kind,
+      title: entry.title,
+      summary: entry.summary,
+      argsPreview: entry.argsPreview,
+      options: entry.options,
+      createdAt: entry.createdAt,
+    },
+  });
+}
+
+class AcpDaemon {
+  constructor() {
+    this.child = null;
+    this.initialized = false;
+    this.initPromise = null;
+    this.agentInfo = null;
+    this.capabilities = null;
+    this.nextId = 1;
+    this.pendingRpcs = new Map();
+    this.loadedSessions = new Set();
+    this.sessionModels = new Map();
+    this.stdoutLeftover = '';
+    this.stderrBuf = '';
+    this.updateHandler = null;
+    this.permissionHandler = null;
+  }
+
+  isReady() {
+    return Boolean(this.child && this.initialized && this.child.exitCode === null && !this.child.killed);
+  }
+
+  async ensureReady() {
+    if (this.isReady()) return;
+    if (this.initPromise) return this.initPromise;
+    this.initPromise = this._spawnAndInit().finally(() => {
+      this.initPromise = null;
+    });
+    return this.initPromise;
+  }
+
+  async _spawnAndInit() {
+    this.stop();
+    const agyAdapter = getAdapter('agy');
+    const agyBin = getBinForAdapter('agy');
+    const args = ['acp'];
+    const extraDirs = new Set([...CONFIG.addDirs, UPLOADS_DIR]);
+    for (const d of extraDirs) {
+      if (d && fs.existsSync(d)) args.push('--add-dir', d);
+    }
+
+    const child = spawn(agyBin, args, {
+      cwd: CONFIG.workdir,
+      env: agyAdapter.buildEnv({ ...CONFIG, cliBin: agyBin }),
+      stdio: ['pipe', 'pipe', 'pipe'],
+      shell: process.platform === 'win32',
+    });
+    this.child = child;
+    this.initialized = false;
+    this.stdoutLeftover = '';
+    this.stderrBuf = '';
+    this.loadedSessions.clear();
+    this.sessionModels.clear();
+
+    child.stdout.on('data', (chunk) => {
+      this.stdoutLeftover += chunk.toString('utf8');
+      const lines = this.stdoutLeftover.split('\n');
+      this.stdoutLeftover = lines.pop() || '';
+      for (const ln of lines) this._handleLine(ln);
+    });
+
+    child.stderr.on('data', (chunk) => {
+      this.stderrBuf = (this.stderrBuf + chunk.toString('utf8')).slice(-4000);
+    });
+
+    child.on('error', (err) => {
+      this._onExit(null, err?.message || 'spawn error');
+    });
+
+    child.on('close', (code, signal) => {
+      if (this.child === child) this._onExit(code, signal);
+    });
+
+    const initRes = await this.request('initialize', {
+      protocolVersion: 1,
+      clientCapabilities: {},
+      clientInfo: { name: 'pocket-agent', version: '1.4.0' },
+    }, 25000);
+    this.agentInfo = initRes?.agentInfo || { name: 'Antigravity ACP', version: '' };
+    this.capabilities = initRes?.agentCapabilities || {};
+    this.initialized = true;
+    console.log(`[acp] ready: ${this.agentInfo.name} ${this.agentInfo.version || ''}`.trim());
+  }
+
+  _onExit(code, signal) {
+    this.child = null;
+    this.initialized = false;
+    this.loadedSessions.clear();
+    this.sessionModels.clear();
+    cancelRunPendingPermissions('');
+    const err = new Error(`ACP daemon exited (code=${code ?? 'null'}${signal ? `, signal=${signal}` : ''})`);
+    for (const [, p] of this.pendingRpcs) {
+      if (p.timer) clearTimeout(p.timer);
+      p.reject(err);
+    }
+    this.pendingRpcs.clear();
+  }
+
+  _sendRaw(obj) {
+    if (!this.child || !this.child.stdin || this.child.stdin.destroyed || this.child.exitCode !== null) {
+      throw new Error('ACP process not ready');
+    }
+    this.child.stdin.write(JSON.stringify(obj) + '\n');
+  }
+
+  request(method, params, timeoutMs = 60000) {
+    return new Promise((resolve, reject) => {
+      const id = this.nextId++;
+      let timer = null;
+      if (timeoutMs > 0) {
+        timer = setTimeout(() => {
+          this.pendingRpcs.delete(id);
+          reject(new Error(`ACP RPC timeout: ${method}`));
+        }, timeoutMs);
+        timer.unref?.();
+      }
+      this.pendingRpcs.set(id, { resolve, reject, timer, method });
+      try {
+        this._sendRaw({ jsonrpc: '2.0', id, method, params });
+      } catch (err) {
+        if (timer) clearTimeout(timer);
+        this.pendingRpcs.delete(id);
+        reject(err);
+      }
+    });
+  }
+
+  notify(method, params) {
+    try { this._sendRaw({ jsonrpc: '2.0', method, params }); } catch {}
+  }
+
+  respond(id, result) {
+    try { this._sendRaw({ jsonrpc: '2.0', id, result }); } catch {}
+  }
+
+  respondError(id, code, message) {
+    try { this._sendRaw({ jsonrpc: '2.0', id, error: { code, message } }); } catch {}
+  }
+
+  _handleLine(line) {
+    const trimmed = line.trim();
+    if (!trimmed || !trimmed.startsWith('{')) return;
+    let msg;
+    try { msg = JSON.parse(trimmed); } catch { return; }
+
+    if (msg.id !== undefined && !msg.method) {
+      const p = this.pendingRpcs.get(msg.id);
+      if (!p) return;
+      this.pendingRpcs.delete(msg.id);
+      if (p.timer) clearTimeout(p.timer);
+      if (msg.error) p.reject(new Error(msg.error.message || `ACP error ${msg.error.code || ''}`));
+      else p.resolve(msg.result);
+      return;
+    }
+
+    if (msg.id !== undefined && msg.method) {
+      if (msg.method === 'session/request_permission') {
+        if (typeof this.permissionHandler === 'function') {
+          this.permissionHandler(msg.id, msg.params || {});
+        } else {
+          const allowOpt = pickAutoAllowOption(msg.params?.options);
+          this.respond(msg.id, {
+            outcome: allowOpt ? { outcome: 'selected', optionId: allowOpt.optionId } : { outcome: 'cancelled' },
+          });
+        }
+      } else {
+        this.respondError(msg.id, -32601, `Unsupported client method: ${msg.method}`);
+      }
+      return;
+    }
+
+    if (msg.method === 'session/update' && typeof this.updateHandler === 'function') {
+      this.updateHandler(msg.params || {});
+    }
+  }
+
+  async ensureSession(session, onPhase) {
+    await this.ensureReady();
+    const existingId = validateConversationId(session.agyConversationId);
+    if (existingId && this.loadedSessions.has(existingId)) return existingId;
+
+    if (existingId) {
+      onPhase?.('resuming', 'Resuming ACP session…');
+      try {
+        await this.request('session/resume', { sessionId: existingId, cwd: CONFIG.workdir, mcpServers: [] }, 20000);
+        this.loadedSessions.add(existingId);
+        return existingId;
+      } catch {
+        try {
+          await this.request('session/load', { sessionId: existingId, cwd: CONFIG.workdir, mcpServers: [] }, 25000);
+          this.loadedSessions.add(existingId);
+          return existingId;
+        } catch (loadErr) {
+          console.warn('[acp] resume/load failed, creating new session:', loadErr?.message || loadErr);
+        }
+      }
+    }
+
+    onPhase?.('creating_session', 'Creating ACP session…');
+    const appendPrompt = CONFIG.systemPromptPrefix.join('\n').trim();
+    const params = {
+      cwd: CONFIG.workdir,
+      mcpServers: [],
+      ...(appendPrompt ? { _meta: { antigravity: { systemPrompt: { append: appendPrompt } } } } : {}),
+    };
+    const created = await this.request('session/new', params, 25000);
+    const sid = String(created?.sessionId || '').trim();
+    if (!sid) throw new Error('ACP session/new returned no sessionId');
+    this.loadedSessions.add(sid);
+    if (created?.models?.currentModelId) this.sessionModels.set(sid, created.models.currentModelId);
+    return sid;
+  }
+
+  async setModel(acpSessionId, modelId) {
+    if (!acpSessionId || !modelId) return;
+    if (this.sessionModels.get(acpSessionId) === modelId) return;
+    try {
+      await this.request('session/set_model', { sessionId: acpSessionId, modelId }, 15000);
+      this.sessionModels.set(acpSessionId, modelId);
+    } catch (err) {
+      console.warn('[acp] session/set_model warning:', err?.message || err);
+    }
+  }
+
+  cancel(acpSessionId) {
+    if (!acpSessionId || !this.isReady()) return;
+    this.notify('session/cancel', { sessionId: acpSessionId });
+  }
+
+  stop() {
+    const target = this.child;
+    this.child = null;
+    this.initialized = false;
+    this.loadedSessions.clear();
+    this.sessionModels.clear();
+    if (!target) return;
+    try {
+      target.kill('SIGTERM');
+      setTimeout(() => {
+        try { if (!target.killed && target.exitCode === null) target.kill('SIGKILL'); } catch {}
+      }, 2000).unref?.();
+    } catch {}
+  }
+}
+
+const acpDaemon = new AcpDaemon();
+
+function finalizeRunCommon(run, session, assistantMsg, status, fallbackErrText = '') {
+  clearTimeout(run.timer);
+  if (run.pingTimer) clearInterval(run.pingTimer);
+  cancelRunPendingPermissions(run.runId);
+
+  const elapsed = Number(((Date.now() - run.startedAt) / 1000).toFixed(1));
+  if (!assistantMsg.duration) assistantMsg.duration = elapsed;
+
+  if (run.stoppedByUser) {
+    assistantMsg.status = 'stopped';
+    if (!assistantMsg.text) assistantMsg.text = '(Stopped by user)';
+  } else if (status === 'error' && !assistantMsg.text.trim()) {
+    assistantMsg.status = 'error';
+    assistantMsg.text = fallbackErrText || 'Execution failed (unknown error)';
+  } else {
+    assistantMsg.status = 'done';
+  }
+
+  for (const t of assistantMsg.tools) {
+    delete t._startedAt;
+    if (t.state === 'ACTIVE') t.state = run.stoppedByUser ? 'STOPPED' : 'DONE';
+  }
+
+  if (session.agyConversationId) {
+    const liveCtx = readTranscriptContext(session.agyConversationId, session.model, session.manualCompactions || 0);
+    if (liveCtx) {
+      session.contextUsage = liveCtx;
+      broadcastEvent(run, { type: 'context_usage', sessionId: session.id, contextUsage: liveCtx });
+    }
+  }
+
+  if (run.gitRoot && run.preRef) {
+    const postRef = `refs/pocket-agent-checkpoints/${run.runId}/post`;
+    const postCommit = captureHiddenGitRef(run.gitRoot, postRef, `post ${run.runId}`);
+    const ckpt = postCommit ? summarizeHiddenCheckpoint(run.gitRoot, run.runId, run.preRef, postRef) : null;
+    if (ckpt) {
+      assistantMsg.checkpoint = ckpt;
+    } else {
+      deleteHiddenGitRef(run.gitRoot, run.preRef);
+      if (postCommit) deleteHiddenGitRef(run.gitRoot, postRef);
+    }
+  }
+
+  session.updatedAt = Date.now();
+  saveStoreNow();
+
+  broadcastEvent(run, {
+    type: 'done',
+    sessionId: session.id,
+    status: assistantMsg.status,
+    message: assistantMsg,
+    hasMoreQueued: !run.stoppedByUser && messageQueue.length > 0,
+  });
+
+  const carryClients = new Set(run.clients);
+  run.clients.clear();
+  if (activeRun === run) activeRun = null;
+
+  if (!quotaCache || (Date.now() - (quotaCache.fetchedAt || 0) > 180000)) {
+    refreshQuota().catch(() => {});
+  }
+
+  if (!run.stoppedByUser && messageQueue.length > 0) {
+    const nextItem = messageQueue.shift();
+    if (launchQueuedItem(nextItem, carryClients)) return;
+  }
+
+  for (const client of carryClients) {
+    try { client.end(); } catch {}
+  }
+}
+
+function startAgentRun(session, userMsg, assistantMsg, modelId, inheritedClients = null) {
+  const adpId = session.adapter || ACTIVE_ADAPTER.id;
+  if (adpId === 'agy' && CONFIG.executionMode !== 'cli') {
+    return startAgyRunAcp(session, userMsg, assistantMsg, modelId, inheritedClients);
+  }
+  return startCliRun(session, userMsg, assistantMsg, modelId, inheritedClients);
+}
+
+function startAgyRunAcp(session, userMsg, assistantMsg, modelId, inheritedClients = null) {
+  const runId = 'r_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex');
+  const gitRoot = detectGitRoot(CONFIG.workdir);
+  const preRef = gitRoot ? `refs/pocket-agent-checkpoints/${runId}/pre` : '';
+  const preCommit = preRef ? captureHiddenGitRef(gitRoot, preRef, `pre ${runId}`) : '';
+
+  const run = {
+    runId,
+    bootId: SERVER_BOOT_ID,
+    engine: 'acp',
+    adapter: 'agy',
+    sessionId: session.id,
+    msgId: assistantMsg.id,
+    acpSessionId: '',
+    child: null,
+    startedAt: Date.now(),
+    clients: inheritedClients ? new Set(inheritedClients) : new Set(),
+    seq: 0,
+    eventLog: [],
+    phase: 'launching',
+    phaseLabel: 'Connecting to persistent ACP engine…',
+    toolStepMap: new Map(),
+    nextToolStepIdx: 1,
+    sawToolSinceLastText: false,
+    stoppedByUser: false,
+    handedOffToCli: false,
+    gitRoot: preCommit ? gitRoot : '',
+    preRef: preCommit ? preRef : '',
+    cancel: () => {
+      run.stoppedByUser = true;
+      cancelRunPendingPermissions(run.runId);
+      if (run.acpSessionId) acpDaemon.cancel(run.acpSessionId);
+    },
+  };
+
+  run.pingTimer = setInterval(() => {
+    for (const client of run.clients) {
+      try { client.write(': ping\n\n'); } catch { run.clients.delete(client); }
+    }
+  }, 20000);
+  run.pingTimer.unref?.();
+
+  run.timer = setTimeout(() => { run.cancel(); }, RUN_TIMEOUT_MS);
+  run.timer.unref?.();
+  activeRun = run;
+
+  const setPhase = (phase, label) => {
+    if (run.handedOffToCli) return;
+    run.phase = phase;
+    run.phaseLabel = label;
+    broadcastEvent(run, { type: 'phase', sessionId: session.id, msgId: assistantMsg.id, phase, label });
+  };
+
+  const handleUpdate = (params) => {
+    if (activeRun !== run || run.handedOffToCli) return;
+    if (run.acpSessionId && params?.sessionId && params.sessionId !== run.acpSessionId) return;
+    const u = params?.update;
+    if (!u || typeof u !== 'object') return;
+    const kind = u.sessionUpdate;
+
+    if (kind === 'agent_message_chunk') {
+      const delta = extractAcpText(u.content);
+      if (!delta) return;
+      if (run.sawToolSinceLastText && assistantMsg.text.length > 0 && !assistantMsg.text.endsWith('\n')) {
+        assistantMsg.text += '\n\n';
+        broadcastEvent(run, { type: 'text_delta', sessionId: session.id, msgId: assistantMsg.id, delta: '\n\n' });
+      }
+      run.sawToolSinceLastText = false;
+      assistantMsg.text += delta;
+      session.updatedAt = Date.now();
+      saveStoreSoon();
+      broadcastEvent(run, { type: 'text_delta', sessionId: session.id, msgId: assistantMsg.id, delta });
+      return;
+    }
+
+    if (kind === 'plan' && Array.isArray(u.entries)) {
+      assistantMsg.planSteps = u.entries.map((e) => ({
+        title: String(e?.content || e?.title || ''),
+        status: String(e?.status || 'pending'),
+      }));
+      session.updatedAt = Date.now();
+      saveStoreSoon();
+      broadcastEvent(run, { type: 'plan', sessionId: session.id, msgId: assistantMsg.id, steps: assistantMsg.planSteps });
+      return;
+    }
+
+    if (kind === 'usage_update') {
+      const liveCtx = session.agyConversationId
+        ? readTranscriptContext(session.agyConversationId, modelId || session.model, session.manualCompactions || 0)
+        : null;
+      if (liveCtx) {
+        session.contextUsage = liveCtx;
+        saveStoreSoon();
+        broadcastEvent(run, { type: 'context_usage', sessionId: session.id, contextUsage: liveCtx });
+        return;
+      }
+      const tu = u._meta?.antigravity?.turnUsage;
+      const tuSum = tu ? (Number(tu.inputTokens || 0) + Number(tu.cachedReadTokens || 0) + Number(tu.outputTokens || 0)) : 0;
+      const windowUsed = (typeof u.used === 'number' && u.used > 0) ? u.used : 0;
+      const maxWin = (typeof u.size === 'number' && u.size > 0) ? u.size : modelContextLimit(modelId || session.model);
+      if (windowUsed > 0 && (!tu || tuSum > windowUsed * 1.15)) {
+        session.contextUsage = buildContextUsage(windowUsed, 0, 0, modelId || session.model, {
+          autoCompactions: session.contextUsage?.autoCompactions || 0,
+          manualCompactions: session.manualCompactions || 0,
+        });
+        saveStoreSoon();
+        broadcastEvent(run, { type: 'context_usage', sessionId: session.id, contextUsage: session.contextUsage });
+      } else if (tu && tuSum > 0 && tuSum <= maxWin * 1.05) {
+        session.contextUsage = buildContextUsage(tu.inputTokens || 0, tu.cachedReadTokens || 0, tu.outputTokens || 0, modelId || session.model, {
+          autoCompactions: session.contextUsage?.autoCompactions || 0,
+          manualCompactions: session.manualCompactions || 0,
+        });
+        saveStoreSoon();
+        broadcastEvent(run, { type: 'context_usage', sessionId: session.id, contextUsage: session.contextUsage });
+      }
+      return;
+    }
+
+    if (kind === 'tool_call' || kind === 'tool_call_update') {
+      run.sawToolSinceLastText = true;
+      const callId = String(u.toolCallId || u.id || `tc_${run.nextToolStepIdx}`);
+      if (!run.toolStepMap.has(callId)) run.toolStepMap.set(callId, run.nextToolStepIdx++);
+      const stepIdx = run.toolStepMap.get(callId);
+      const paramsObj = parseToolArgsObject(u.rawInput || u.args || u.input);
+      const tName = String(u.name || u.title || '').trim() || 'tool';
+
+      if (tName === 'update_steps' && Array.isArray(paramsObj.steps)) {
+        assistantMsg.planSteps = paramsObj.steps.map((st) => ({
+          title: String(st?.title || ''),
+          status: String(st?.status || 'pending'),
+        }));
+        session.updatedAt = Date.now();
+        saveStoreSoon();
+        broadcastEvent(run, { type: 'plan', sessionId: session.id, msgId: assistantMsg.id, steps: assistantMsg.planSteps });
+      }
+
+      const locPath = Array.isArray(u.locations) && u.locations[0]?.path ? String(u.locations[0].path) : '';
+      const touched = extractTouchedFile(paramsObj) || (locPath.startsWith('/') ? locPath : '');
+      if (touched) {
+        if (!Array.isArray(assistantMsg.touchedFiles)) assistantMsg.touchedFiles = [];
+        if (!assistantMsg.touchedFiles.includes(touched)) assistantMsg.touchedFiles.push(touched);
+      }
+
+      const stRaw = String(u.status || '').toLowerCase();
+      let mappedState = 'ACTIVE';
+      if (stRaw === 'completed' || stRaw === 'done') mappedState = 'DONE';
+      else if (stRaw === 'failed' || stRaw === 'error' || stRaw === 'cancelled') mappedState = 'ERROR';
+
+      const summary = paramsObj.toolSummary || u.title || summarizeToolParam(tName, paramsObj);
+      const category = classifyToolCategory(tName, paramsObj);
+
+      let toolRec = assistantMsg.tools.find((t) => t.stepIndex === stepIdx);
+      if (!toolRec) {
+        toolRec = {
+          stepIndex: stepIdx,
+          name: tName,
+          category,
+          summary: String(summary || '').slice(0, 160),
+          filePath: touched || '',
+          state: mappedState,
+          duration: null,
+          outputPreview: '',
+          _startedAt: Date.now(),
+        };
+        assistantMsg.tools.push(toolRec);
+      } else {
+        if (tName !== 'tool' && toolRec.name === 'tool') toolRec.name = tName;
+        if (stRaw) toolRec.state = mappedState;
+        toolRec.category = category;
+        if (summary && !toolRec.summary) toolRec.summary = String(summary).slice(0, 160);
+        if (touched && !toolRec.filePath) toolRec.filePath = touched;
+      }
+      if ((mappedState === 'DONE' || mappedState === 'ERROR') && toolRec._startedAt && toolRec.duration === null) {
+        toolRec.duration = Number(((Date.now() - toolRec._startedAt) / 1000).toFixed(2));
+      }
+
+      let rawOutStr = '';
+      if (u.rawOutput !== undefined && u.rawOutput !== null) {
+        if (typeof u.rawOutput === 'string') rawOutStr = u.rawOutput;
+        else if (typeof u.rawOutput.error === 'string' && u.rawOutput.error) {
+          toolRec.state = 'ERROR';
+          rawOutStr = u.rawOutput.error;
+        } else if (typeof u.rawOutput.output === 'string') rawOutStr = u.rawOutput.output;
+        else if (typeof u.rawOutput.text === 'string') rawOutStr = u.rawOutput.text;
+        else { try { rawOutStr = JSON.stringify(u.rawOutput, null, 2); } catch {} }
+      } else if (u.content) {
+        rawOutStr = extractAcpText(u.content);
+      }
+
+      if (rawOutStr) {
+        const off = offloadToolOutput(rawOutStr, toolRec.outputKey || '');
+        toolRec.outputPreview = off.outputPreview;
+        toolRec.outputKey = off.outputKey;
+        toolRec.outputFullChars = off.outputFullChars;
+        toolRec.outputTruncated = off.outputTruncated;
+      }
+
+      session.updatedAt = Date.now();
+      saveStoreSoon();
+      const publicTool = { ...toolRec };
+      delete publicTool._startedAt;
+      broadcastEvent(run, { type: 'tool', sessionId: session.id, msgId: assistantMsg.id, tool: publicTool });
+    }
+  };
+
+  acpDaemon.updateHandler = handleUpdate;
+  acpDaemon.permissionHandler = (rpcId, params) => {
+    brokerPermissionRequest(run, session, assistantMsg, rpcId, params, (res) => acpDaemon.respond(rpcId, res));
+  };
+
+  (async () => {
+    try {
+      await Promise.resolve();
+      if (!acpDaemon.isReady()) setPhase('initializing', 'Starting persistent ACP engine…');
+      await acpDaemon.ensureReady();
+      if (run.stoppedByUser) { finalizeRunCommon(run, session, assistantMsg, 'stopped'); return; }
+
+      const acpSid = await acpDaemon.ensureSession(session, setPhase);
+      run.acpSessionId = acpSid;
+      if (session.agyConversationId !== acpSid) {
+        session.agyConversationId = acpSid;
+        saveStoreSoon();
+        broadcastEvent(run, { type: 'conv_id', sessionId: session.id, agyConversationId: acpSid });
+      }
+      if (run.stoppedByUser) { finalizeRunCommon(run, session, assistantMsg, 'stopped'); return; }
+
+      await acpDaemon.setModel(acpSid, modelId);
+      setPhase('prompting', 'Thinking & running…');
+
+      const promptText = buildAcpPrompt(userMsg.text, userMsg.attachments);
+      const promptRes = await acpDaemon.request('session/prompt', {
+        sessionId: acpSid,
+        prompt: [{ type: 'text', text: promptText }],
+      }, RUN_TIMEOUT_MS);
+
+      if (promptRes?.usage) assistantMsg.usage = promptRes.usage;
+      finalizeRunCommon(run, session, assistantMsg, 'done');
+    } catch (err) {
+      const errMsg = String(err?.message || err);
+      if (!run.stoppedByUser && !assistantMsg.text.trim() && assistantMsg.tools.length === 0) {
+        console.warn('[acp] fallback to CLI runner:', errMsg);
+        run.handedOffToCli = true;
+        clearTimeout(run.timer);
+        if (run.pingTimer) clearInterval(run.pingTimer);
+        if (run.gitRoot && run.preRef) deleteHiddenGitRef(run.gitRoot, run.preRef);
+        const carry = new Set(run.clients);
+        run.clients.clear();
+        if (activeRun === run) activeRun = null;
+        startCliRun(session, userMsg, assistantMsg, modelId, carry);
+        return;
+      }
+      finalizeRunCommon(run, session, assistantMsg, 'error', `ACP error:\n\`\`\`\n${errMsg}\n\`\`\``);
+    }
+  })();
+
+  return run;
 }
 
 function startCliRun(session, userMsg, assistantMsg, modelId, inheritedClients = null) {
@@ -698,7 +1865,15 @@ function startCliRun(session, userMsg, assistantMsg, modelId, inheritedClients =
     shell: process.platform === 'win32',
   });
 
+  const runId = 'r_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex');
+  const gitRoot = detectGitRoot(CONFIG.workdir);
+  const preRef = gitRoot ? `refs/pocket-agent-checkpoints/${runId}/pre` : '';
+  const preCommit = preRef ? captureHiddenGitRef(gitRoot, preRef, `pre ${runId}`) : '';
+
   const run = {
+    runId,
+    bootId: SERVER_BOOT_ID,
+    engine: isAcp ? 'acp-stdio' : 'cli',
     sessionId: session.id,
     msgId: assistantMsg.id,
     adapter: runAdapter.id,
@@ -706,12 +1881,23 @@ function startCliRun(session, userMsg, assistantMsg, modelId, inheritedClients =
     acpDriver: null,
     startedAt: Date.now(),
     clients: inheritedClients ? new Set(inheritedClients) : new Set(),
+    seq: 0,
+    eventLog: [],
     stderrBuf: '',
     stdoutLeftover: '',
     stepTexts: new Map(),
     stoppedByUser: false,
+    gitRoot: preCommit ? gitRoot : '',
+    preRef: preCommit ? preRef : '',
   };
+  run.pingTimer = setInterval(() => {
+    for (const client of run.clients) {
+      try { client.write(': ping\n\n'); } catch { run.clients.delete(client); }
+    }
+  }, 20000);
+  run.pingTimer.unref?.();
   run.timer = setTimeout(() => { run.stoppedByUser = true; try { run.acpDriver?.cancel(); child.kill('SIGTERM'); } catch {} }, RUN_TIMEOUT_MS);
+  run.timer.unref?.();
   activeRun = run;
 
   const dispatchNormalizedEvent = (ev) => {
@@ -720,7 +1906,10 @@ function startCliRun(session, userMsg, assistantMsg, modelId, inheritedClients =
       session.agyConversationId = ev.id; saveStoreSoon();
       broadcastEvent(run, { type: 'conv_id', sessionId: session.id, agyConversationId: ev.id });
     } else if (ev.type === 'usage') {
-      session.contextUsage = buildContextUsage(ev.inputTokens, ev.cacheReadTokens, ev.outputTokens, modelId || session.model);
+      session.contextUsage = buildContextUsage(ev.inputTokens, ev.cacheReadTokens, ev.outputTokens, modelId || session.model, {
+        autoCompactions: session.contextUsage?.autoCompactions || 0,
+        manualCompactions: session.manualCompactions || 0,
+      });
       saveStoreSoon();
       broadcastEvent(run, { type: 'context_usage', sessionId: session.id, contextUsage: session.contextUsage });
     } else if (ev.type === 'text_delta' && ev.delta) {
@@ -745,7 +1934,7 @@ function startCliRun(session, userMsg, assistantMsg, modelId, inheritedClients =
       const category = classifyToolCategory(ev.name, ev.params);
       let toolRec = assistantMsg.tools.find((t) => t.stepIndex === ev.stepIndex);
       if (!toolRec) {
-        toolRec = { stepIndex: ev.stepIndex, name: ev.name || 'tool', category, summary: ev.summary || '', filePath: ev.filePath || '', state: ev.state || 'ACTIVE', duration: ev.duration, outputPreview: ev.error || ev.output || '' };
+        toolRec = { stepIndex: ev.stepIndex, name: ev.name || 'tool', category, summary: ev.summary || '', filePath: ev.filePath || '', state: ev.state || 'ACTIVE', duration: ev.duration, outputPreview: '' };
         assistantMsg.tools.push(toolRec);
       } else {
         if (ev.state) toolRec.state = ev.state;
@@ -753,8 +1942,15 @@ function startCliRun(session, userMsg, assistantMsg, modelId, inheritedClients =
         if (ev.summary && !toolRec.summary) toolRec.summary = ev.summary;
         if (ev.filePath && !toolRec.filePath) toolRec.filePath = ev.filePath;
         if (ev.duration != null) toolRec.duration = ev.duration;
-        if (ev.error) { toolRec.state = 'ERROR'; toolRec.outputPreview = ev.error; }
-        else if (ev.output) toolRec.outputPreview = ev.output;
+      }
+      const rawOut = ev.error || ev.output || '';
+      if (ev.error) toolRec.state = 'ERROR';
+      if (rawOut) {
+        const off = offloadToolOutput(rawOut, toolRec.outputKey || '');
+        toolRec.outputPreview = off.outputPreview;
+        toolRec.outputKey = off.outputKey;
+        toolRec.outputFullChars = off.outputFullChars;
+        toolRec.outputTruncated = off.outputTruncated;
       }
       session.updatedAt = Date.now(); saveStoreSoon();
       broadcastEvent(run, { type: 'tool', sessionId: session.id, msgId: assistantMsg.id, tool: toolRec });
@@ -773,8 +1969,11 @@ function startCliRun(session, userMsg, assistantMsg, modelId, inheritedClients =
       modelId,
       conversationId: session.agyConversationId,
       onEvent: dispatchNormalizedEvent,
+      onPermissionRequest: (rpcId, params, respondFn) => {
+        brokerPermissionRequest(run, session, assistantMsg, rpcId, params, respondFn);
+      },
       onDone: () => {
-        setTimeout(() => { try { if (!child.killed) child.kill('SIGTERM'); } catch {} }, 1200);
+        setTimeout(() => { try { if (!child.killed) child.kill('SIGTERM'); } catch {} }, 1200).unref?.();
       },
     });
   }
@@ -803,34 +2002,28 @@ function startCliRun(session, userMsg, assistantMsg, modelId, inheritedClients =
   const finalizeRun = (code, signal, spawnErr = null) => {
     if (finalized) return;
     finalized = true;
-    clearTimeout(run.timer);
     if (run.stdoutLeftover.trim()) { handleJsonLine(run.stdoutLeftover); run.stdoutLeftover = ''; }
-    const elapsed = Number(((Date.now() - run.startedAt) / 1000).toFixed(1));
-    if (!assistantMsg.duration) assistantMsg.duration = elapsed;
-    if (run.stoppedByUser) {
-      assistantMsg.status = 'stopped';
-      if (!assistantMsg.text) assistantMsg.text = '(Stopped by user)';
-    } else if (spawnErr) {
-      assistantMsg.status = 'error';
-      assistantMsg.text = `Failed to launch CLI \`${runBin}\`: ${spawnErr.message}\n\nPlease verify \`${runBin}\` is installed and in \`PATH\`, or configure \`adapterBins\` / \`acpCommand\` in \`config.local.json\`.`;
-    } else if (code !== 0 && !assistantMsg.text.trim()) {
-      assistantMsg.status = 'error';
-      assistantMsg.text = `Execution error (code=${code}${signal ? `, signal=${signal}` : ''}):\n\`\`\`\n${run.stderrBuf.trim() || 'Unknown error'}\n\`\`\``;
-    } else {
-      assistantMsg.status = 'done';
+    if (spawnErr) {
+      finalizeRunCommon(
+        run,
+        session,
+        assistantMsg,
+        'error',
+        `Failed to launch CLI \`${runBin}\`: ${spawnErr.message}\n\nPlease verify \`${runBin}\` is installed and in \`PATH\`, or configure \`adapterBins\` / \`acpCommand\` in \`config.local.json\`.`
+      );
+      return;
     }
-    for (const t of assistantMsg.tools) { if (t.state === 'ACTIVE') t.state = run.stoppedByUser ? 'STOPPED' : 'DONE'; }
-    session.updatedAt = Date.now(); saveStoreNow();
-    broadcastEvent(run, { type: 'done', sessionId: session.id, status: assistantMsg.status, message: assistantMsg, hasMoreQueued: !run.stoppedByUser && messageQueue.length > 0 });
-    const carryClients = new Set(run.clients);
-    run.clients.clear();
-    if (activeRun === run) activeRun = null;
-    if (!quotaCache || (Date.now() - (quotaCache.fetchedAt || 0) > 180000)) refreshQuota().catch(() => {});
-    if (!run.stoppedByUser && messageQueue.length > 0) {
-      const nextItem = messageQueue.shift();
-      if (launchQueuedItem(nextItem, carryClients)) return;
+    if (code !== 0 && !assistantMsg.text.trim()) {
+      finalizeRunCommon(
+        run,
+        session,
+        assistantMsg,
+        'error',
+        `Execution error (code=${code}${signal ? `, signal=${signal}` : ''}):\n\`\`\`\n${run.stderrBuf.trim() || 'Unknown error'}\n\`\`\``
+      );
+      return;
     }
-    for (const client of carryClients) { try { client.end(); } catch {} }
+    finalizeRunCommon(run, session, assistantMsg, 'done');
   };
   child.on('error', (err) => finalizeRun(1, null, err));
   child.on('close', (code, signal) => finalizeRun(code, signal, null));
@@ -858,7 +2051,7 @@ function launchQueuedItem(item, carryClients) {
   const assistantMsg = { id: 'm_' + Date.now().toString(36) + '_a', role: 'assistant', model, text: '', tools: [], planSteps: [], touchedFiles: [], status: 'running', createdAt: Date.now() };
   session.messages.push(userMsg, assistantMsg);
   session.updatedAt = Date.now(); saveStoreNow();
-  const nextRun = startCliRun(session, userMsg, assistantMsg, model, carryClients);
+  const nextRun = startAgentRun(session, userMsg, assistantMsg, model, carryClients);
   broadcastEvent(nextRun, { type: 'queue_update', queue: getQueueSummary() });
   broadcastEvent(nextRun, { type: 'started', sessionId: session.id, session: { id: session.id, title: session.title, model: session.model, pinned: Boolean(session.pinned) }, userMsg, assistantMsg });
   return true;
@@ -869,12 +2062,19 @@ function launchQueuedItem(item, carryClients) {
 // ============================================================
 const server = http.createServer(async (req, res) => {
   try {
+    res._acceptGzip = /\bgzip\b/i.test(String(req.headers['accept-encoding'] || ''));
     const urlObj = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
     const pathname = urlObj.pathname.replace(/^\/(workbench|agy-v2|agy)(?=\/|$)/, '') || '/';
 
     if (req.method === 'GET' && (pathname === '/' || pathname === '/index.html')) {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
-      res.end(fs.readFileSync(INDEX_HTML_PATH, 'utf8'));
+      const cached = getIndexHtmlBuffers();
+      if (res._acceptGzip) {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Encoding': 'gzip', 'Vary': 'Accept-Encoding', 'Cache-Control': 'no-cache' });
+        res.end(cached.gzip);
+      } else {
+        res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-cache' });
+        res.end(cached.raw);
+      }
       return;
     }
 
@@ -936,7 +2136,12 @@ const server = http.createServer(async (req, res) => {
         sessions: summaries,
         quota: quotaCache,
         quotaRefreshing: Boolean(quotaRefreshingPromise),
-        activeRun: activeRun ? { sessionId: activeRun.sessionId, msgId: activeRun.msgId, startedAt: activeRun.startedAt } : null,
+        activeRun: activeRun ? { sessionId: activeRun.sessionId, msgId: activeRun.msgId, startedAt: activeRun.startedAt, engine: activeRun.engine || 'cli', phase: activeRun.phase || '', phaseLabel: activeRun.phaseLabel || '' } : null,
+        executionMode: CONFIG.executionMode,
+        acpReady: acpDaemon.isReady(),
+        acpVersion: acpDaemon.agentInfo?.version || '',
+        permissionMode: store.permissionMode || 'auto',
+        pendingPermissions: getPublicPendingPermissions(),
         queue: getQueueSummary(),
         slashCommands: CONFIG.slashCommands,
         footerLinks: CONFIG.footerLinks,
@@ -944,8 +2149,7 @@ const server = http.createServer(async (req, res) => {
         cdpEnabled: Boolean(CONFIG.cdpUrl),
         videoStreamEnabled: Boolean(CONFIG.go2rtcUrl),
         iceServers: CONFIG.iceServers,
-        hasQqBridge: false,
-        hasV1Import: false,
+        helperLlmEnabled: Boolean(CONFIG.helperLlm?.enabled),
       });
       return;
     }
@@ -963,11 +2167,59 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if (req.method === 'POST' && /^\/api\/session\/[^/]+\/auto-title$/.test(pathname)) {
+      const id = safeDecodeURIComponent(pathname.slice('/api/session/'.length, -'/auto-title'.length));
+      const session = store.sessions.find((s) => s.id === id);
+      if (!session) { sendJson(res, 404, { ok: false, error: 'Session not found' }); return; }
+      const body = await readJsonBody(req).catch(() => ({}));
+      const force = Boolean(body?.force);
+      if (!force && (session.titleLocked || session.titleSummarized)) {
+        sendJson(res, 200, { ok: true, skipped: true, title: session.title });
+        return;
+      }
+      if (!CONFIG.helperLlm?.enabled) {
+        sendJson(res, 200, { ok: false, disabled: true, title: session.title });
+        return;
+      }
+      const nextTitle = await generateAutoTitle(session);
+      if (nextTitle) {
+        session.title = nextTitle;
+        session.titleSummarized = true;
+        saveStoreNow();
+        sendJson(res, 200, { ok: true, title: nextTitle });
+      } else {
+        sendJson(res, 200, { ok: false, title: session.title });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && /^\/api\/session\/[^/]+\/suggestions$/.test(pathname)) {
+      const id = safeDecodeURIComponent(pathname.slice('/api/session/'.length, -'/suggestions'.length));
+      const session = store.sessions.find((s) => s.id === id);
+      if (!session) { sendJson(res, 404, { ok: false, error: 'Session not found' }); return; }
+      if (!CONFIG.helperLlm?.enabled) {
+        sendJson(res, 200, { ok: false, disabled: true, suggestions: [] });
+        return;
+      }
+      const lastMsg = [...(session.messages || [])].reverse().find((m) => m.role === 'assistant' && (m.text || '').trim());
+      if (lastMsg && session.lastSuggestions?.msgId === lastMsg.id && Array.isArray(session.lastSuggestions.items) && session.lastSuggestions.items.length) {
+        sendJson(res, 200, { ok: true, cached: true, msgId: lastMsg.id, suggestions: session.lastSuggestions.items });
+        return;
+      }
+      const items = await generateQuickSuggestions(session);
+      if (items.length && lastMsg) {
+        session.lastSuggestions = { msgId: lastMsg.id, items, updatedAt: Date.now() };
+        saveStoreSoon();
+      }
+      sendJson(res, 200, { ok: true, msgId: lastMsg?.id || '', suggestions: items });
+      return;
+    }
+
     if (req.method === 'GET' && pathname.startsWith('/api/session/')) {
       const id = safeDecodeURIComponent(pathname.slice('/api/session/'.length));
       const session = store.sessions.find((s) => s.id === id);
       if (!session) { sendJson(res, 404, { ok: false, error: 'Session not found' }); return; }
-      if (session.agyConversationId) { const liveCtx = readTranscriptContext(session.agyConversationId, session.model); if (liveCtx) session.contextUsage = liveCtx; }
+      if (session.agyConversationId) { const liveCtx = readTranscriptContext(session.agyConversationId, session.model, session.manualCompactions || 0); if (liveCtx) session.contextUsage = liveCtx; }
       sendJson(res, 200, { ok: true, session, running: activeRun?.sessionId === session.id, queue: getQueueSummary() });
       return;
     }
@@ -977,7 +2229,9 @@ const server = http.createServer(async (req, res) => {
       const adp = getAdapter(body.adapter || store.defaultAdapter || CONFIG.adapter);
       const fallbackModel = (adp.id === ACTIVE_ADAPTER.id && store.defaultModel) ? store.defaultModel : adp.defaultModel;
       const model = validateModelId(body.model, fallbackModel);
-      const session = { id: 's_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex'), title: String(body.title || 'New Chat').slice(0, 60), adapter: adp.id, model, pinned: Boolean(body.pinned), agyConversationId: validateConversationId(body.agyConversationId), createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
+      const manualCompactions = Math.max(0, Number(body.manualCompactions || 0));
+      const hasCustomTitle = Boolean(body.title && String(body.title).trim() && String(body.title).trim() !== 'New Chat' && String(body.title).trim() !== '新对话');
+      const session = { id: 's_' + Date.now().toString(36) + '_' + crypto.randomBytes(3).toString('hex'), title: String(body.title || 'New Chat').slice(0, 60), titleLocked: hasCustomTitle, titleSummarized: false, manualCompactions, adapter: adp.id, model, pinned: Boolean(body.pinned), agyConversationId: validateConversationId(body.agyConversationId), createdAt: Date.now(), updatedAt: Date.now(), messages: [] };
       store.sessions.unshift(session); store.defaultAdapter = adp.id; store.defaultModel = model; saveStoreNow();
       sendJson(res, 200, { ok: true, session });
       return;
@@ -995,7 +2249,10 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const body = await readJsonBody(req);
-      if (body.title !== undefined) store.sessions[idx].title = String(body.title).trim().slice(0, 60) || 'Untitled';
+      if (body.title !== undefined) {
+        store.sessions[idx].title = String(body.title).trim().slice(0, 60) || 'Untitled';
+        store.sessions[idx].titleLocked = true;
+      }
       if (body.pinned !== undefined) store.sessions[idx].pinned = Boolean(body.pinned);
       if (body.adapter !== undefined) {
         const nextAdp = getAdapter(body.adapter);
@@ -1107,7 +2364,7 @@ const server = http.createServer(async (req, res) => {
         const assistantMsg = { id: 'm_' + Date.now().toString(36) + '_a', role: 'assistant', model, text: '', tools: [], planSteps: [], touchedFiles: [], status: 'running', createdAt: Date.now() };
         session.messages.push(userMsg, assistantMsg); session.updatedAt = Date.now(); saveStoreNow();
         res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'Connection': 'keep-alive', 'X-Accel-Buffering': 'no' });
-        const run = startCliRun(session, userMsg, assistantMsg, model);
+        const run = startAgentRun(session, userMsg, assistantMsg, model);
         run.clients.add(res);
         res.write(`data: ${JSON.stringify({ type: 'started', sessionId: session.id, session: { id: session.id, title: session.title, adapter: session.adapter, model: session.model, pinned: Boolean(session.pinned) }, userMsg, assistantMsg })}\n\n`);
         req.on('close', () => run.clients.delete(res));
@@ -1120,9 +2377,164 @@ const server = http.createServer(async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-cache, no-transform', 'Connection': 'keep-alive', 'X-Accel-Buffering': 'no' });
       const run = activeRun;
       const msg = store.sessions.find((s) => s.id === run.sessionId)?.messages.find((m) => m.id === run.msgId);
+      const afterRaw = String(urlObj.searchParams.get('after') || req.headers['last-event-id'] || '').trim();
+      const parts = afterRaw.split(':');
+      const canReplay = parts.length === 3
+        && parts[0] === SERVER_BOOT_ID
+        && parts[1] === run.runId
+        && Number.isFinite(Number(parts[2]));
+      const afterSeq = canReplay ? Number(parts[2]) : -1;
+      const oldestSeq = run.eventLog.length ? run.eventLog[0].seq : run.seq + 1;
       run.clients.add(res);
-      res.write(`data: ${JSON.stringify({ type: 'snapshot', sessionId: run.sessionId, message: msg, queue: getQueueSummary() })}\n\n`);
+      const backlog = run.seq - afterSeq;
+      if (canReplay && afterSeq >= 0 && backlog <= 40 && (afterSeq === run.seq || oldestSeq <= afterSeq + 1)) {
+        res.write(`data: ${JSON.stringify({ type: 'resumed', sessionId: run.sessionId, runId: run.runId, fromSeq: afterSeq, latestSeq: run.seq, queue: getQueueSummary(), pendingPermissions: getPublicPendingPermissions(), phase: run.phase || '', phaseLabel: run.phaseLabel || '', permissionMode: store.permissionMode || 'auto' })}\n\n`);
+        for (const item of run.eventLog) {
+          if (item.seq > afterSeq) {
+            res.write(`id: ${item.eventId}\ndata: ${JSON.stringify(item.eventObj)}\n\n`);
+          }
+        }
+      } else {
+        const curId = `${SERVER_BOOT_ID}:${run.runId}:${run.seq}`;
+        res.write(`id: ${curId}\ndata: ${JSON.stringify({ type: 'snapshot', sessionId: run.sessionId, message: msg, queue: getQueueSummary(), pendingPermissions: getPublicPendingPermissions(), phase: run.phase || '', phaseLabel: run.phaseLabel || '', permissionMode: store.permissionMode || 'auto' })}\n\n`);
+      }
       req.on('close', () => run.clients.delete(res));
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/tool-output') {
+      const key = String(urlObj.searchParams.get('key') || '').trim();
+      if (!/^[a-zA-Z0-9_-]{8,80}$/.test(key)) {
+        sendJson(res, 400, { ok: false, error: 'Invalid tool output key' });
+        return;
+      }
+      const fp = path.join(TOOL_OUTPUTS_DIR, `${key}.txt`);
+      if (!fs.existsSync(fp)) {
+        sendJson(res, 404, { ok: false, error: 'Full output not found or already pruned' });
+        return;
+      }
+      const content = fs.readFileSync(fp, 'utf8');
+      sendJson(res, 200, { ok: true, key, content, chars: content.length });
+      return;
+    }
+
+    if (req.method === 'GET' && pathname === '/api/checkpoint/diff') {
+      const runId = String(urlObj.searchParams.get('runId') || '').trim();
+      const found = findCheckpointByRunId(runId);
+      if (!found) {
+        sendJson(res, 404, { ok: false, error: 'Turn checkpoint not found' });
+        return;
+      }
+      const ck = found.checkpoint;
+      try {
+        let diff = gitRun(ck.repoRoot, ['diff', '--no-color', ck.preRef, ck.postRef], { timeout: 6000, maxBuffer: 2 * 1024 * 1024 });
+        const truncated = diff.length > 256 * 1024;
+        if (truncated) diff = diff.slice(0, 256 * 1024) + '\n\n... [Diff exceeded 256KB and was truncated]';
+        sendJson(res, 200, { ok: true, checkpoint: ck, diff, truncated });
+      } catch (e) {
+        sendJson(res, 500, { ok: false, error: `Failed to read checkpoint diff: ${e?.message || e}` });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/checkpoint/restore') {
+      if (activeRun) {
+        sendJson(res, 409, { ok: false, error: 'A task is currently running; wait or stop before restoring' });
+        return;
+      }
+      const body = await readJsonBody(req);
+      const runId = String(body.runId || '').trim();
+      const found = findCheckpointByRunId(runId);
+      if (!found) {
+        sendJson(res, 404, { ok: false, error: 'Turn checkpoint not found' });
+        return;
+      }
+      const ck = found.checkpoint;
+      try {
+        const safetyRef = `refs/pocket-agent-checkpoints/${runId}/before-restore-${Date.now()}`;
+        captureHiddenGitRef(ck.repoRoot, safetyRef, `safety before restore ${runId}`);
+        const nsRaw = gitRun(ck.repoRoot, ['diff', '--name-status', '-z', ck.preRef, ck.postRef], { timeout: 5000 });
+        const tokens = nsRaw.split('\0').filter((x) => x.length > 0);
+        const toCheckout = [];
+        const toDelete = [];
+        for (let i = 0; i < tokens.length; ) {
+          const st = tokens[i++];
+          if (st.startsWith('R') || st.startsWith('C')) {
+            const oldP = tokens[i++];
+            const newP = tokens[i++];
+            if (oldP) toCheckout.push(oldP);
+            if (newP) toDelete.push(newP);
+          } else {
+            const pth = tokens[i++];
+            if (!pth) continue;
+            if (st === 'A') toDelete.push(pth);
+            else toCheckout.push(pth);
+          }
+        }
+        if (toCheckout.length) {
+          gitRun(ck.repoRoot, ['checkout', ck.preRef, '--', ...toCheckout], { timeout: 6000 });
+        }
+        for (const rel of toDelete) {
+          const abs = path.resolve(ck.repoRoot, rel);
+          if (abs.startsWith(path.resolve(ck.repoRoot) + path.sep) && fs.existsSync(abs)) {
+            fs.rmSync(abs, { force: true, recursive: true });
+          }
+        }
+        ck.restoredAt = Date.now();
+        ck.safetyRef = safetyRef;
+        saveStoreNow();
+        sendJson(res, 200, {
+          ok: true,
+          restoredCount: toCheckout.length + toDelete.length,
+          checkedOut: toCheckout.length,
+          removed: toDelete.length,
+          safetyRef,
+        });
+      } catch (e) {
+        sendJson(res, 500, { ok: false, error: `Checkpoint restore failed: ${e?.message || e}` });
+      }
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/permission/respond') {
+      const body = await readJsonBody(req);
+      const requestId = String(body.requestId || '').trim();
+      if (!requestId) {
+        sendJson(res, 400, { ok: false, error: 'Missing requestId' });
+        return;
+      }
+      const result = resolvePendingPermission(requestId, {
+        optionId: String(body.optionId || ''),
+        allowSession: Boolean(body.allowSession),
+        cancel: Boolean(body.cancel),
+      });
+      sendJson(res, result.ok ? 200 : 404, result);
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/permission/mode') {
+      const body = await readJsonBody(req);
+      const nextMode = body.mode === 'supervised' ? 'supervised' : 'auto';
+      store.permissionMode = nextMode;
+      saveStoreNow();
+      if (nextMode === 'auto') autoFlushSessionPermissions('');
+      if (activeRun) broadcastEvent(activeRun, { type: 'permission_mode', mode: nextMode });
+      sendJson(res, 200, { ok: true, mode: nextMode });
+      return;
+    }
+
+    if (req.method === 'POST' && pathname === '/api/acp/restart') {
+      if (activeRun) {
+        sendJson(res, 409, { ok: false, error: 'A task is running; wait or stop before restarting ACP daemon' });
+        return;
+      }
+      try {
+        acpDaemon.stop();
+        await acpDaemon.ensureReady();
+        sendJson(res, 200, { ok: true, acpReady: acpDaemon.isReady(), version: acpDaemon.agentInfo?.version || '' });
+      } catch (e) {
+        sendJson(res, 500, { ok: false, error: String(e?.message || e) });
+      }
       return;
     }
 
@@ -1553,6 +2965,19 @@ server.on('upgrade', async (req, socket, head) => {
 const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
 if (isMain) {
   server.listen(PORT, HOST, () => {
-    console.log(`[agy-workbench] listening on http://${HOST}:${PORT} (data=${DATA_DIR})`);
+    console.log(`[pocket-agent] listening on http://${HOST}:${PORT} (data=${DATA_DIR}, adapter=${CONFIG.adapter}, engine=${CONFIG.executionMode}, perm=${store.permissionMode || 'auto'})`);
+    if (CONFIG.adapter === 'agy' && CONFIG.executionMode !== 'cli') {
+      setTimeout(() => {
+        acpDaemon.ensureReady().catch((err) => {
+          console.warn('[acp warmup skipped]', err?.message || err);
+        });
+      }, 400).unref?.();
+    }
   });
+  const shutdown = () => {
+    try { acpDaemon.stop(); } catch {}
+    process.exit(0);
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
 }

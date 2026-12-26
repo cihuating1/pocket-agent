@@ -17,7 +17,18 @@
   "acpCommand": "opencode",
   "acpArgs": ["acp"],
   "acpAutoApprove": true,
+  "executionMode": "acp",
+  "permissionMode": "auto",
   "defaultModel": "gemini-4-carbon-medium",
+  "modelContextLimits": {},
+  "helperLlm": {
+    "enabled": false,
+    "baseUrl": "https://api.openai.com/v1",
+    "apiKey": "",
+    "model": "gpt-4o-mini",
+    "disableThinking": true,
+    "timeoutMs": 12000
+  },
   "systemPromptPrefix": [
     "You are replying in PocketAgent Web Workbench (Markdown, tables, code blocks, and live workbench panels are supported). Keep responses clear, accurate, and concise."
   ],
