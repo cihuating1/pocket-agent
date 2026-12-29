@@ -389,11 +389,16 @@ async function generateQuickSuggestions(session) {
   const tail = latestPair.map((m) => {
     const isAsst = m.role === 'assistant';
     const role = isAsst ? 'Latest Assistant Reply' : 'Current User Message';
-    const rawTxt = String(m.text || '').replace(/\s+/g, ' ').trim();
-    const limit = isAsst ? 2400 : 500;
+    // Preserve newlines & list structure so lightweight models don't conflate separate items
+    const rawTxt = String(m.text || '')
+      .replace(/\r\n/g, '\n')
+      .replace(/[ \t]+/g, ' ')
+      .replace(/\n{3,}/g, '\n\n')
+      .trim();
+    const limit = isAsst ? 2600 : 500;
     const snippet = rawTxt.length > limit
       ? (isAsst
-        ? `${rawTxt.slice(0, Math.floor(limit * 0.35))} … ${rawTxt.slice(-Math.floor(limit * 0.65))}`
+        ? `${rawTxt.slice(0, Math.floor(limit * 0.35))}\n…(omitted)…\n${rawTxt.slice(-Math.floor(limit * 0.65))}`
         : rawTxt.slice(-limit))
       : rawTxt;
     return `[${role}]\n${snippet}`;
@@ -402,19 +407,20 @@ async function generateQuickSuggestions(session) {
     {
       role: 'system',
       content: [
-        'You generate 3 one-click quick-reply buttons strictly from the single latest turn provided.',
+        'Write 3 first-person replies that the user would naturally type into the chat input box next, based strictly on the single latest turn.',
         'Each item MUST have two fields:',
-        '- label: concise, natural spoken phrase shown on the pill (8-16 CJK chars or 4-7 English words, crisp on mobile, no stiff menu jargon).',
-        '- prompt: fuller, directly sendable instruction sent on click (20-65 CJK chars or 10-28 English words, naming exact targets or checks).',
+        '- label: short natural phrase on the pill (6-14 CJK chars or 3-6 English words, clean on mobile).',
+        '- prompt: natural, direct message sent when clicked (10-55 CJK chars or 6-24 English words — concise, never padded like a stiff ticket).',
         'Rules:',
-        '1. Anchor strictly to the options, recommended next steps, or open questions at the end of [Latest Assistant Reply]. Never invent topics absent from this turn.',
-        '2. NEVER generate passive filler ("OK", "Thanks", "Got it") or ask to redo something already verified complete.',
-        '3. Diversify the 3 buttons by real decision intent: (1) decisive go-ahead to apply all recommended items & verify; (2) focus on the single highest-impact option only; (3) check an edge case, alternative approach, or follow-up detail.',
-        '4. Match the user\'s language. Return ONLY a JSON array: [{"label":"...","prompt":"..."},{"label":"...","prompt":"..."},{"label":"...","prompt":"..."}]',
+        '1. Anchor strictly to options, recommendations, or open questions in [Latest Assistant Reply]. Never invent unmentioned topics.',
+        '2. Speak naturally in first person; NEVER output filler ("OK thanks", "Got it") or ask to redo verified completed work.',
+        '3. Never mix commands across unrelated tasks: if combining multiple tasks, do not attach task A\'s test command to task B. State intent clearly without forcing commands.',
+        '4. Diversify the 3 buttons: (1) decisive go-ahead for recommended items; (2) do only the single top item or pick option A/B; (3) ask a sharp follow-up about risk, cost, or alternative.',
+        '5. Match the user\'s language. Return ONLY a JSON array: [{"label":"...","prompt":"..."},{"label":"...","prompt":"..."},{"label":"...","prompt":"..."}]',
       ].join('\n'),
     },
     { role: 'user', content: tail },
-  ], 380, 0.25);
+  ], 380, 0.22);
   if (!raw) return [];
   try {
     const start = raw.indexOf('[');
