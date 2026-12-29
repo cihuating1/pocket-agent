@@ -375,35 +375,46 @@ async function generateAutoTitle(session) {
 async function generateQuickSuggestions(session) {
   const msgs = (session?.messages || []).filter((m) => (m.role === 'user' || m.role === 'assistant') && (m.text || '').trim());
   if (!msgs.length) return [];
-  const recent = msgs.slice(-4);
-  const tail = recent.map((m, idx) => {
-    const role = m.role === 'user' ? 'User' : 'Assistant';
-    const isLast = idx === recent.length - 1;
-    const isPrevPair = idx < recent.length - 2;
+  // Strictly read only the latest turn (latest assistant reply + its preceding user message) to avoid topic bleed
+  let lastAsstIdx = -1;
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    if (msgs[i].role === 'assistant') { lastAsstIdx = i; break; }
+  }
+  if (lastAsstIdx < 0) return [];
+  const latestPair = [];
+  if (lastAsstIdx > 0 && msgs[lastAsstIdx - 1].role === 'user') {
+    latestPair.push(msgs[lastAsstIdx - 1]);
+  }
+  latestPair.push(msgs[lastAsstIdx]);
+  const tail = latestPair.map((m) => {
+    const isAsst = m.role === 'assistant';
+    const role = isAsst ? 'Latest Assistant Reply' : 'Current User Message';
     const rawTxt = String(m.text || '').replace(/\s+/g, ' ').trim();
-    const limit = isLast ? 1100 : (isPrevPair ? 220 : 360);
+    const limit = isAsst ? 2400 : 500;
     const snippet = rawTxt.length > limit
-      ? `${rawTxt.slice(0, Math.floor(limit * 0.45))} … ${rawTxt.slice(-Math.floor(limit * 0.55))}`
+      ? (isAsst
+        ? `${rawTxt.slice(0, Math.floor(limit * 0.35))} … ${rawTxt.slice(-Math.floor(limit * 0.65))}`
+        : rawTxt.slice(-limit))
       : rawTxt;
-    return `${isPrevPair ? '[Previous turn] ' : '[Current turn] '}${role}: ${snippet}`;
+    return `[${role}]\n${snippet}`;
   }).join('\n\n');
   const raw = await callHelperLlm([
     {
       role: 'system',
       content: [
-        'You generate 3 one-click quick-action buttons for an AI workbench user (natural short preview phrase + fuller, more precise prompt sent on click).',
+        'You generate 3 one-click quick-reply buttons strictly from the single latest turn provided.',
         'Each item MUST have two fields:',
-        '- label: natural, conversational short phrase shown on the pill (10-18 CJK chars or 4-8 English words — clear intent like human speech, NOT stiff 4-6 char menu jargon).',
-        '- prompt: fuller, concrete, directly sendable instruction sent when clicked (24-75 CJK chars or 10-32 English words, adding clear targets, constraints, or expected checks).',
+        '- label: concise, natural spoken phrase shown on the pill (8-16 CJK chars or 4-7 English words, crisp on mobile, no stiff menu jargon).',
+        '- prompt: fuller, directly sendable instruction sent on click (20-65 CJK chars or 10-28 English words, naming exact targets or checks).',
         'Rules:',
-        '1. Focus strictly on [Current turn] (especially the assistant\'s latest options, proposals, or open questions). Use [Previous turn] ONLY for disambiguation — never blend unrelated finished topics.',
-        '2. NEVER generate passive filler (e.g. "OK I will try", "Thanks", "Got it") or ask to re-verify something already confirmed done.',
-        '3. Diversify the 3 buttons: (1) go ahead & execute/test the top next step; (2) inspect a related detail or edge case; (3) alternative approach, simplification, or wrap-up.',
+        '1. Anchor strictly to the options, recommended next steps, or open questions at the end of [Latest Assistant Reply]. Never invent topics absent from this turn.',
+        '2. NEVER generate passive filler ("OK", "Thanks", "Got it") or ask to redo something already verified complete.',
+        '3. Diversify the 3 buttons by real decision intent: (1) decisive go-ahead to apply all recommended items & verify; (2) focus on the single highest-impact option only; (3) check an edge case, alternative approach, or follow-up detail.',
         '4. Match the user\'s language. Return ONLY a JSON array: [{"label":"...","prompt":"..."},{"label":"...","prompt":"..."},{"label":"...","prompt":"..."}]',
       ].join('\n'),
     },
     { role: 'user', content: tail },
-  ], 380, 0.35);
+  ], 380, 0.25);
   if (!raw) return [];
   try {
     const start = raw.indexOf('[');
